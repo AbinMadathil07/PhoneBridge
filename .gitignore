@@ -1,0 +1,5 @@
+/target
+/node_modules
+/app/gen
+/android/*/build
+.DS_Store

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>PhoneBridge connects to your phone over Bluetooth so you can make, answer and end its calls from this Mac.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>PhoneBridge sends your voice from this Mac's microphone into your phone calls.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>PhoneBridge reaches your phone over Wi-Fi, its hotspot or Tailscale to carry call audio.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_adb-tls-connect._tcp</string>
+		<string>_adb-tls-pairing._tcp</string>
+	</array>
+</dict>
+</plist>

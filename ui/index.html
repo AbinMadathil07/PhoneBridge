@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PhoneBridge</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <!-- Icons: Material Design icons, Apache License 2.0 -->
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-call" viewBox="0 0 24 24"><path d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></symbol>
+    <symbol id="i-call-end" viewBox="0 0 24 24"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/></symbol>
+    <symbol id="i-dialpad" viewBox="0 0 24 24"><path d="M12 19c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zM6 1c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12-8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm-6 8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M17 1.01L7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></symbol>
+    <symbol id="i-backspace" viewBox="0 0 24 24"><path d="M22 3H7c-.69 0-1.23.35-1.59.88L0 12l5.41 8.11c.36.53.9.89 1.59.89h15c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-3 12.59L17.59 17 14 13.41 10.41 17 9 15.59 12.59 12 9 8.41 10.41 7 14 10.59 17.59 7 19 8.41 15.41 12 19 15.59z"/></symbol>
+    <symbol id="i-incoming" viewBox="0 0 24 24"><path d="M20 5.41L18.59 4 7 15.59V9H5v10h10v-2H8.41z"/></symbol>
+    <symbol id="i-outgoing" viewBox="0 0 24 24"><path d="M9 5v2h6.59L4 18.59 5.41 20 17 8.41V15h2V5z"/></symbol>
+    <symbol id="i-missed" viewBox="0 0 24 24"><path d="M19.59 7L12 14.59 6.41 9H11V7H3v8h2v-4.59l7 7 9-9z"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M20 18c1.1 0 1.99-.9 1.99-2L22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z"/></symbol>
+  </svg>
+
+  <header class="titlebar" data-tauri-drag-region>
+    <span class="app-title" data-tauri-drag-region>PhoneBridge</span>
+    <button id="settings-button" class="icon-button" title="Phone settings" aria-label="Phone settings">
+      <svg><use href="#i-gear" /></svg>
+    </button>
+  </header>
+
+  <section class="phone-card">
+    <div class="phone-row">
+      <div class="phone-glyph"><svg><use href="#i-phone" /></svg></div>
+      <div class="phone-text">
+        <div id="phone-name" class="phone-name">Looking for your phone…</div>
+        <div id="phone-detail" class="phone-detail"></div>
+      </div>
+      <button id="connect-button" class="link-pill" data-status="disconnected">
+        <span class="dot"></span><span id="link-text">Not connected</span>
+      </button>
+    </div>
+    <div id="phone-status" class="phone-status hidden">
+      <span class="signal" id="signal" title="Signal"><i></i><i></i><i></i><i></i><i></i></span>
+      <span id="service" class="status-text"></span>
+      <span id="roaming" class="badge hidden">Roaming</span>
+      <span class="spacer"></span>
+      <span class="battery" title="Phone battery"><span class="battery-body"><span id="battery-level" class="battery-level"></span></span></span>
+    </div>
+    <div id="audio-line" class="audio-line hidden">
+      <svg><use href="#i-laptop" /></svg><span id="audio-line-text"></span>
+      <button id="audio-line-toggle" class="link-button" title="Keep Mac call audio ready for every call">Start</button>
+    </div>
+  </section>
+
+  <aside id="audio-notice" class="notice hidden">
+    <p><strong>Calls play on your phone.</strong> Turn on Mac call audio to talk through this Mac's microphone and speakers.</p>
+    <button id="open-audio-settings" class="link-button">Settings</button>
+  </aside>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="keypad" class="active">Keypad</button>
+    <button role="tab" data-tab="recents">Recents</button>
+    <button role="tab" data-tab="log">Log</button>
+  </nav>
+
+  <main>
+    <section id="tab-keypad" class="tab-panel active">
+      <div class="dial-display">
+        <input id="number" type="text" inputmode="tel" autocomplete="off" spellcheck="false" placeholder="Enter a number" maxlength="40" />
+        <button id="backspace" class="icon-button" aria-label="Delete">
+          <svg><use href="#i-backspace" /></svg>
+        </button>
+      </div>
+      <div class="keypad" id="keypad"></div>
+      <div class="dial-actions">
+        <button id="redial" class="ghost-button">Redial</button>
+        <button id="call-button" class="round-button accept" aria-label="Call">
+          <svg><use href="#i-call" /></svg>
+        </button>
+        <span></span>
+      </div>
+    </section>
+
+    <section id="tab-recents" class="tab-panel">
+      <div class="panel-head">
+        <span>Calls this Mac has seen</span>
+        <button id="clear-history" class="link-button">Clear</button>
+      </div>
+      <ul id="history" class="history"></ul>
+      <p id="history-empty" class="empty hidden">No calls yet. Calls you make or get while connected show up here.</p>
+    </section>
+
+    <section id="tab-log" class="tab-panel">
+      <div class="panel-head">
+        <span>Bluetooth log</span>
+        <span class="head-actions">
+          <button id="test-audio" class="link-button" title="Ask macOS for the Bluetooth call-audio link">Test Bluetooth audio</button>
+          <button id="copy-log" class="link-button">Copy</button>
+        </span>
+      </div>
+      <ol id="log" class="log"></ol>
+    </section>
+  </main>
+
+  <section id="call-screen" class="call-screen hidden" aria-live="polite">
+    <div class="call-drag" data-tauri-drag-region></div>
+    <div class="caller">
+      <div id="caller-avatar" class="caller-avatar"></div>
+      <div id="caller-name" class="caller-name"></div>
+      <div id="caller-number" class="caller-number"></div>
+      <div id="call-status" class="call-status"></div>
+    </div>
+
+    <div id="waiting" class="waiting hidden">
+      <div class="waiting-title">Call waiting · <span id="waiting-number"></span></div>
+      <div class="waiting-actions">
+        <button id="waiting-decline" class="small-button danger">Decline</button>
+        <button id="waiting-swap" class="small-button">Hold &amp; answer</button>
+        <button id="waiting-end" class="small-button">End &amp; answer</button>
+      </div>
+    </div>
+
+    <div id="dtmf" class="dtmf hidden">
+      <div id="dtmf-display" class="dtmf-display"></div>
+      <div id="dtmf-pad" class="keypad compact"></div>
+    </div>
+
+    <div class="call-bottom">
+      <div id="call-tools" class="call-tools">
+        <button id="tool-keypad" class="tool"><svg><use href="#i-dialpad" /></svg><span>Keypad</span></button>
+        <button id="tool-hold" class="tool"><svg><use href="#i-pause" /></svg><span id="tool-hold-label">Hold</span></button>
+        <button id="tool-mac-audio" class="tool"><svg><use href="#i-laptop" /></svg><span id="tool-mac-audio-label">Mac audio</span></button>
+      </div>
+      <div id="incoming-buttons" class="call-buttons">
+        <div class="labelled"><button id="decline-button" class="round-button decline" aria-label="Decline"><svg><use href="#i-call-end" /></svg></button><span>Decline</span></div>
+        <div class="labelled"><button id="answer-button" class="round-button accept" aria-label="Answer"><svg><use href="#i-call" /></svg></button><span>Answer</span></div>
+      </div>
+      <div id="active-buttons" class="call-buttons hidden">
+        <div class="labelled"><button id="hangup-button" class="round-button decline" aria-label="End call"><svg><use href="#i-call-end" /></svg></button><span>End</span></div>
+      </div>
+      <p id="call-hint" class="call-hint"></p>
+    </div>
+  </section>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <h2>Phone</h2>
+      <label class="field">
+        <span>Paired phone</span>
+        <select id="phone-select"></select>
+      </label>
+      <button type="button" id="refresh-phones" class="link-button">Refresh list</button>
+      <label class="check"><input type="checkbox" id="auto-connect" /> Connect automatically</label>
+      <p class="fine">Pair the phone first in System Settings › Bluetooth. PhoneBridge connects to it as a hands-free device, like a car kit; calls still use the phone's SIM.</p>
+
+      <h2 class="section">Call audio on this Mac</h2>
+      <label class="check"><input type="checkbox" id="call-audio" /> Talk through this Mac's microphone and speakers</label>
+      <div id="call-audio-fields">
+        <label class="field">
+          <span>Reach the phone with</span>
+          <select id="connection-mode">
+            <option value="automatic">Automatic: cable, then wireless</option>
+            <option value="usb">USB cable</option>
+            <option value="wifi">Same Wi-Fi network</option>
+            <option value="hotspot">The phone's hotspot</option>
+            <option value="tailscale">Tailscale</option>
+            <option value="address">An address I type</option>
+          </select>
+        </label>
+        <label class="field hidden" id="address-field">
+          <span>Phone address</span>
+          <input id="custom-address" type="text" placeholder="192.168.1.20 or 100.101.102.103:5555" autocomplete="off" spellcheck="false" maxlength="260" />
+        </label>
+        <p class="fine" id="connection-help"></p>
+        <div class="button-row">
+          <button type="button" id="set-up-wireless" class="small-pill" title="Needs the USB cable once">Set up wireless</button>
+          <button type="button" id="check-phone" class="small-pill">Check phone</button>
+          <button type="button" id="restart-adb" class="small-pill subtle" title="Restart adb from PhoneBridge">Restart adb</button>
+        </div>
+        <p class="fine result hidden" id="audio-result"></p>
+        <label class="field"><span>Microphone</span><select id="microphone"></select></label>
+        <label class="field"><span>Speaker or headset</span><select id="speaker"></select></label>
+        <label class="check"><input type="checkbox" id="mute-phone-mic" /> Mute the phone's own microphone during calls</label>
+        <p class="fine" id="adb-status"></p>
+      </div>
+      <div class="dialog-buttons"><button value="close" class="pill-button">Done</button></div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+</body>
+</html>

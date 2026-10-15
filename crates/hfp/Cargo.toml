@@ -1,0 +1,16 @@
+[package]
+name = "hfp"
+description = "Bluetooth Hands-Free Profile for macOS in the hands-free unit role, so a Mac can act like a car kit for a paired phone."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-io-bluetooth.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
