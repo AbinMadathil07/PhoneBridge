@@ -41,11 +41,12 @@ jobs:
         with:
           prerelease: true
           generate_release_notes: true
-          name: "UNSIGNED DEV PREVIEW ${{ github.ref_name }}"
+          name: "PhoneBridge ${{ github.ref_name }}"
           body: |
-            ⚠️ This build is unsigned and not notarized.
-
-            For trusted testers only.
+            This build is shared for evaluation/testing while Apple Developer ID signing
+            and notarization are not yet configured.
+            It is currently unsigned and not notarized.
+            Share with trusted testers only.
 
             macOS install notes:
             - Open the DMG, drag `PhoneBridge.app` to Applications.

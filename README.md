@@ -264,7 +264,7 @@ cargo run -p phonebook --example pull
   and notarized bundles, creates SHA-256 checksums, and attaches them to a
   GitHub Release when you push a `vX.Y.Z` tag.
 - The GitHub Actions workflow at `.github/workflows/dev-preview.yml` builds an
-  unsigned prerelease for trusted testers when you push a
+  prerelease for trusted testers when you push a
   `preview-vX.Y.Z` tag. It is marked as prerelease and should not be used as a
   normal public release.
 - Public downloads should be Developer ID signed and notarized. The workflow
