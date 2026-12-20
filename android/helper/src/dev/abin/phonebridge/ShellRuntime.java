@@ -10,6 +10,7 @@ import android.os.Process;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 /**
  * Gives a bare app_process the bits of an Android app that framework code
@@ -40,6 +41,7 @@ final class ShellRuntime {
         setField(activityThreadClass, null, "sCurrentActivityThread", activityThread);
         setField(activityThreadClass, activityThread, "mSystemThread", true);
         bindShellPackage(activityThreadClass, activityThread);
+        initializeMainlineModules(activityThreadClass);
 
         Context systemContext = (Context) activityThreadClass.getDeclaredMethod("getSystemContext")
                 .invoke(activityThread);
@@ -48,6 +50,32 @@ final class ShellRuntime {
         setField(ContextWrapper.class, application, "mBase", context);
         setField(activityThreadClass, activityThread, "mInitialApplication", application);
         return context;
+    }
+
+    /**
+     * A system service manager bound to the shell package. getSystemService
+     * would return one bound to the system context, whose package ("android")
+     * doesn't match this process's uid, so services refuse its requests, some
+     * of them silently.
+     */
+    static <T> T manager(Class<T> type) throws Exception {
+        Context shell = install();
+        return type.getConstructor(Context.class).newInstance(shell);
+    }
+
+    /**
+     * Connects framework modules such as telephony to their system services,
+     * as app start-up does; TelephonyManager fails without it.
+     */
+    private static void initializeMainlineModules(Class<?> activityThreadClass) {
+        try {
+            Method initialize = activityThreadClass.getDeclaredMethod("initializeMainlineModules");
+            initialize.setAccessible(true);
+            initialize.invoke(null);
+        } catch (Exception unavailable) {
+            // Call audio works without it; only call reports need telephony.
+            System.out.println("NOTE framework modules not set up: " + unavailable);
+        }
     }
 
     private static void bindShellPackage(Class<?> activityThreadClass, Object activityThread) throws Exception {

@@ -1,0 +1,18 @@
+[package]
+name = "phonebook"
+description = "Reads a paired phone's contacts over Bluetooth (Phone Book Access Profile) and finds the contact for a phone number."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+log = "=0.4.34"
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-io-bluetooth.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+hfp = { path = "../hfp" }
+serde_json.workspace = true

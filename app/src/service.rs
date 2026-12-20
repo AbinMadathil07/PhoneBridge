@@ -4,14 +4,19 @@
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use callaudio::{CallReport, PhoneCommand, Ringer, Tone};
+use hfp::CallDirection;
 use hfp::{io_return_hex, CallSetup, HandsFree, HfpError, HfpEvent, PhoneInfo, IO_RETURN_UNSUPPORTED};
 use objc2::MainThreadMarker;
+use phonebook::{Contact, PullResult};
 use tauri::{AppHandle, Emitter, Manager, UserAttentionType};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::audio::{self, AudioSettings, CallAudio};
 use crate::calls::{CallOutcome, CallPhase, CallRecord, CallTracker};
+use crate::contacts::{Contacts, Synced};
 use crate::main_thread;
+use crate::remote;
 use crate::state::{LinkStatus, LogLevel, LogLine, Snapshot};
 use crate::store::{Settings, Store, MAX_HISTORY};
 use crate::window::show_main_window;
@@ -25,10 +30,21 @@ const MAX_RETRY: Duration = Duration::from_secs(60);
 /// Caller ID arrives just after the ring starts; wait for it before notifying.
 const CALLER_ID_GRACE: Duration = Duration::from_millis(1500);
 const MAX_LOG_LINES: usize = 400;
+/// Contacts sync a moment after connecting, once the hands-free link has settled.
+const CONTACTS_DELAY: Duration = Duration::from_secs(3);
+/// Long enough to answer the phone's "share contacts?" prompt.
+const CONTACTS_TIMEOUT: Duration = Duration::from_secs(120);
+const CONTACTS_TIMEOUT_MESSAGE: &str =
+    "The phone didn't send its contacts in time. If it asked whether to share them, allow it, then sync again.";
+/// Settings' "Play ringtone" plays about one round of the ring.
+const PREVIEW_LENGTH: Duration = Duration::from_millis(3200);
+/// macOS's own notification sound.
+const NOTIFICATION_SOUND: &str = "NSUserNotificationDefaultSoundName";
 
 pub const STATE_EVENT: &str = "phone-state";
 pub const LOG_EVENT: &str = "phone-log";
 pub const HISTORY_EVENT: &str = "history-changed";
+pub const CONTACTS_EVENT: &str = "contacts-changed";
 
 const NO_PHONE_MESSAGE: &str =
     "No paired phone. Pair your phone with this Mac in System Settings > Bluetooth.";
@@ -59,6 +75,20 @@ pub struct PhoneService {
     /// The call (by start time) call audio was last started for, so a call
     /// whose audio failed to start isn't retried on every Bluetooth update.
     call_audio_for: Option<u64>,
+    contacts: Contacts,
+    /// The ring or call-waiting tone playing now.
+    ringer: Option<(Tone, Ringer)>,
+    /// The call (by start time) the user answered or declined from the Mac,
+    /// so the ring doesn't start again before the phone catches up.
+    ring_silenced_for: Option<u64>,
+    /// A ringtone played from Settings, and which press it belongs to.
+    preview: Option<Ringer>,
+    preview_generation: u64,
+    /// The phone helper's latest report on the calls.
+    remote: CallReport,
+    /// Call audio was started because Bluetooth is down, to carry calls; it
+    /// stops again when Bluetooth is back.
+    remote_session: bool,
 }
 
 impl PhoneService {
@@ -85,6 +115,13 @@ impl PhoneService {
             started: false,
             call_audio: CallAudio::default(),
             call_audio_for: None,
+            contacts: Contacts::default(),
+            ringer: None,
+            ring_silenced_for: None,
+            preview: None,
+            preview_generation: 0,
+            remote: CallReport::default(),
+            remote_session: false,
         };
         match service.store.load_settings() {
             Ok(settings) => service.settings = settings,
@@ -100,6 +137,14 @@ impl PhoneService {
                 LogLevel::Error,
                 "historyLoadFailed",
                 format!("Couldn't read the call history: {error}"),
+            ),
+        }
+        match service.store.load_contacts() {
+            Ok(saved) => service.contacts = Contacts::from_saved(saved),
+            Err(error) => service.report(
+                LogLevel::Error,
+                "contactsLoadFailed",
+                format!("Couldn't read the saved contacts; they'll sync again: {error}"),
             ),
         }
         service
@@ -131,7 +176,60 @@ impl PhoneService {
                 }
             });
         }
+        if !self.wants_link {
+            self.follow_link_for_remote_calls();
+        }
         self.emit_state();
+    }
+
+    /// Calls go over call audio's connection while Bluetooth isn't connected.
+    fn remote_ready(&self) -> bool {
+        self.status != LinkStatus::Connected && self.call_audio.is_connected()
+    }
+
+    /// While Bluetooth isn't connected, keeps call audio's connection to the
+    /// phone open, so its helper can report calls and place them.
+    fn follow_link_for_remote_calls(&mut self) {
+        let bluetooth_down = matches!(self.status, LinkStatus::Disconnected | LinkStatus::NoPhone);
+        if self.settings.call_audio && self.settings.remote_calls && bluetooth_down {
+            if !self.call_audio.is_running() && !self.call_audio.is_reconnecting() {
+                self.remote_session = true;
+                self.call_audio.reset_reconnects();
+                if let Err(message) = self.start_call_audio_session(false) {
+                    self.ui_log(LogLevel::Warn, message);
+                }
+            }
+        } else if self.remote_session && self.status != LinkStatus::Connecting {
+            // Bluetooth reports the calls again, or this was turned off; a
+            // call in progress keeps its audio.
+            self.remote_session = false;
+            if self.tracker.call().is_none() {
+                self.call_audio.stop();
+            }
+        }
+    }
+
+    /// While Bluetooth is down, the helper's reports drive the calls.
+    fn on_call_report(&mut self, report: CallReport) {
+        let previous = std::mem::replace(&mut self.remote, report);
+        if self.status == LinkStatus::Connected {
+            return;
+        }
+        for event in remote::hfp_events(&previous, &self.remote) {
+            self.apply_call_event(&event);
+        }
+        self.emit_state();
+    }
+
+    /// After Bluetooth drops mid-call, picks the call up again from the helper.
+    fn replay_remote_calls(&mut self) {
+        if !self.remote_ready() {
+            return;
+        }
+        let current = self.remote.clone();
+        for event in remote::hfp_events(&CallReport::default(), &current) {
+            self.apply_call_event(&event);
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -145,13 +243,74 @@ impl PhoneService {
             indicators: self.connected_link().ok().map(|link| link.indicators()),
             operator: self.operator.clone(),
             own_number: self.own_number.clone(),
-            call: self.tracker.call().cloned(),
-            waiting: self.tracker.waiting().cloned(),
+            call: self.tracker.call().cloned().map(|mut call| {
+                call.name = self.caller_name(call.number.as_deref(), call.name.as_deref());
+                call
+            }),
+            waiting: self.tracker.waiting().cloned().map(|mut waiting| {
+                waiting.name = self.caller_name(waiting.number.as_deref(), None);
+                waiting
+            }),
             audio_on_mac: self.audio_on_mac,
             audio_supported: self.audio_supported,
             auto_connect: self.settings.auto_connect,
             call_audio: self.call_audio.view(self.settings.call_audio),
+            contacts: self.contacts.view(self.settings.contacts),
+            remote_calls: self.remote_ready().then(|| self.call_audio.route().unwrap_or("Wi-Fi").to_owned()),
         }
+    }
+
+    /// Sorted by name; empty while contacts are turned off.
+    pub fn contacts(&self) -> Vec<Contact> {
+        if self.settings.contacts {
+            self.contacts.list()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// A contact added through the phone's New Contact screen was saved there.
+    pub fn contact_saved_on_phone(&mut self) {
+        self.ui_log(LogLevel::Info, "New contact saved on the phone".to_owned());
+        if !self.settings.contacts {
+            return;
+        }
+        if let Ok(address) = self.connected_phone_address() {
+            // Failures are reported and shown in Settings by start_contacts_sync.
+            self.start_contacts_sync(&address).ok();
+        }
+    }
+
+    pub fn sync_contacts(&mut self) -> Result<(), String> {
+        if !self.settings.contacts {
+            return Err("Turn on contacts in Settings first.".to_owned());
+        }
+        let address = self.connected_phone_address()?;
+        self.start_contacts_sync(&address)
+    }
+
+    /// Turning contacts off also deletes the copy on this Mac.
+    pub fn set_contacts_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        self.settings.contacts = enabled;
+        self.save_settings()?;
+        let mut outcome = Ok(());
+        if enabled {
+            if let Ok(address) = self.connected_phone_address() {
+                // Failures are reported and shown in Settings by start_contacts_sync.
+                self.start_contacts_sync(&address).ok();
+            }
+        } else {
+            self.contacts.forget();
+            if let Err(error) = self.store.remove_contacts() {
+                let message = format!("Couldn't delete the saved contacts: {error}");
+                self.report(LogLevel::Error, "contactsRemoveFailed", message.clone());
+                outcome = Err(message);
+            }
+        }
+        self.emit(CONTACTS_EVENT, ());
+        self.emit(HISTORY_EVENT, ());
+        self.emit_state();
+        outcome
     }
 
     pub fn audio_settings(&self) -> AudioSettings {
@@ -167,6 +326,7 @@ impl PhoneService {
         let reconnect = self.call_audio.is_running() && chosen.differs_for_session(&self.settings);
         chosen.apply_to(&mut self.settings);
         self.save_settings()?;
+        self.follow_call_for_ringer();
         if !self.settings.call_audio {
             self.call_audio.stop();
         } else if reconnect {
@@ -174,6 +334,7 @@ impl PhoneService {
             self.call_audio.stop();
             self.start_call_audio_session(follows_call)?;
         }
+        self.follow_link_for_remote_calls();
         self.emit_state();
         Ok(())
     }
@@ -187,6 +348,7 @@ impl PhoneService {
     /// From the window. Started during a call, it ends with the call;
     /// otherwise it stays ready for every call until stopped.
     pub fn start_call_audio(&mut self) -> Result<(), String> {
+        self.call_audio.reset_reconnects();
         self.start_call_audio_session(self.tracker.call().is_some())
     }
 
@@ -195,16 +357,71 @@ impl PhoneService {
         self.emit_state();
     }
 
+    pub fn set_microphone_muted(&mut self, muted: bool) -> Result<(), String> {
+        self.call_audio.set_microphone_muted(muted)?;
+        self.ui_log(LogLevel::Info, if muted { "Microphone muted" } else { "Microphone on" }.to_owned());
+        self.emit_state();
+        Ok(())
+    }
+
     pub fn on_audio_event(&mut self, generation: u64, event: callaudio::SessionEvent) {
-        let call_over = matches!(event, callaudio::SessionEvent::Ready { .. }) && self.tracker.call().is_none();
-        if let Some(note) = self.call_audio.apply(generation, event) {
-            let level = if note.problem { LogLevel::Warn } else { LogLevel::Info };
-            self.report_about_phone(level, "callAudioEvent", note.message);
+        if let callaudio::SessionEvent::Calls(report) = event {
+            if generation == self.call_audio.generation() {
+                self.on_call_report(report);
+            }
+            return;
         }
+        let call_over = matches!(event, callaudio::SessionEvent::Ready { .. }) && self.tracker.call().is_none();
+        let dropped = matches!(event, callaudio::SessionEvent::Stopped { error: Some(_) });
+        let Some(note) = self.call_audio.apply(generation, event) else {
+            return;
+        };
+        let level = if note.problem { LogLevel::Warn } else { LogLevel::Info };
+        self.report_about_phone(level, "callAudioEvent", note.message);
         if call_over && self.call_audio.follows_call() {
             self.call_audio.stop();
         }
+        if dropped {
+            self.reconnect_call_audio_later();
+        }
+        // The call-waiting beep plays only while a call's audio is on the Mac.
+        self.follow_call_for_ringer();
         self.emit_state();
+    }
+
+    /// Call audio that dropped (the Mac changed networks, say) tries again a
+    /// few times, finding the phone afresh each time, while still wanted.
+    fn reconnect_call_audio_later(&mut self) {
+        let wanted = audio::worth_reconnecting(
+            self.settings.call_audio,
+            self.call_audio.started_by_call(),
+            self.tracker.call().is_some(),
+        );
+        if !wanted {
+            return;
+        }
+        let Some(delay) = self.call_audio.next_reconnect() else {
+            self.ui_log(LogLevel::Warn, "Call audio gave up reconnecting; press Start to try again.".to_owned());
+            return;
+        };
+        let generation = self.call_audio.generation();
+        main_thread::after(delay, move |service| service.reconnect_call_audio(generation));
+    }
+
+    fn reconnect_call_audio(&mut self, generation: u64) {
+        let wanted = audio::worth_reconnecting(
+            self.settings.call_audio,
+            self.call_audio.started_by_call(),
+            self.tracker.call().is_some(),
+        );
+        // Started or stopped by hand meanwhile: that choice stands.
+        if self.call_audio.generation() != generation || self.call_audio.is_running() || !wanted {
+            return;
+        }
+        let by_call = self.call_audio.started_by_call();
+        if let Err(message) = self.start_call_audio_session(by_call) {
+            self.ui_log(LogLevel::Warn, message);
+        }
     }
 
     fn start_call_audio_session(&mut self, follows_call: bool) -> Result<(), String> {
@@ -221,6 +438,7 @@ impl PhoneService {
         match self.tracker.call().map(|call| call.started_at_ms) {
             Some(call) if self.settings.call_audio && self.call_audio_for != Some(call) => {
                 self.call_audio_for = Some(call);
+                self.call_audio.reset_reconnects();
                 if !self.call_audio.is_running() {
                     if let Err(message) = self.start_call_audio_session(true) {
                         self.ui_log(LogLevel::Warn, message);
@@ -228,8 +446,8 @@ impl PhoneService {
                 }
             }
             None => {
-                self.call_audio_for = None;
-                if self.call_audio.follows_call() {
+                if self.call_audio_for.take().is_some() && self.call_audio.started_by_call() {
+                    // Ends the call's audio, and any reconnect still waiting to run.
                     self.call_audio.stop();
                 }
             }
@@ -237,8 +455,15 @@ impl PhoneService {
         }
     }
 
+    /// Newest first, with names from the phone's contacts.
     pub fn history(&self) -> Vec<CallRecord> {
-        self.history.clone()
+        self.history
+            .iter()
+            .map(|record| CallRecord {
+                name: self.caller_name(record.number.as_deref(), record.name.as_deref()),
+                ..record.clone()
+            })
+            .collect()
     }
 
     pub fn clear_history(&mut self) -> Result<(), String> {
@@ -273,6 +498,7 @@ impl PhoneService {
         self.settings.phone_address = Some(phone.address.clone());
         self.save_settings()?;
         self.drop_link();
+        self.contacts.cancel();
         self.operator = None;
         self.own_number = None;
         self.connect()
@@ -299,24 +525,44 @@ impl PhoneService {
         self.wants_link = false;
         self.drop_link();
         self.report(LogLevel::Info, "userDisconnected", "Disconnected from the phone".to_owned());
+        self.follow_link_for_remote_calls();
         self.emit_state();
     }
 
+    /// Over Bluetooth when it's connected, otherwise through the phone's helper.
     pub fn dial(&mut self, number: &str) -> Result<String, String> {
-        let dialled = self.connected_link()?.dial(number).map_err(|e| e.to_string())?;
+        let dialled = if self.remote_ready() {
+            let dialled = hfp::normalize_dial_string(number).map_err(|e| e.to_string())?;
+            self.call_audio.send(PhoneCommand::Dial(dialled.clone()))?;
+            dialled
+        } else {
+            self.connected_link()?.dial(number).map_err(|e| e.to_string())?
+        };
         self.tracker.dialled(&dialled);
         self.ui_log(LogLevel::Info, format!("Dialling {dialled}"));
         Ok(dialled)
     }
 
     pub fn redial(&mut self) -> Result<(), String> {
-        self.with_link(HandsFree::redial)
+        if !self.remote_ready() {
+            return self.with_link(HandsFree::redial);
+        }
+        let last = self
+            .history
+            .iter()
+            .find(|record| record.direction == CallDirection::Outgoing)
+            .and_then(|record| record.number.clone())
+            .ok_or("There's no number to redial yet.")?;
+        self.dial(&last).map(drop)
     }
 
     /// While macOS refuses call audio, answering keeps the audio on the phone
     /// instead of letting the phone try (and fail) to send it to the Mac.
     pub fn answer(&mut self) -> Result<(), String> {
-        if self.audio_supported == Some(true) {
+        self.silence_ring();
+        if self.remote_ready() {
+            self.call_audio.send(PhoneCommand::Answer)
+        } else if self.audio_supported == Some(true) {
             self.with_link(HandsFree::answer)
         } else {
             self.with_link(HandsFree::answer_on_phone)
@@ -324,12 +570,67 @@ impl PhoneService {
     }
 
     pub fn decline(&mut self) -> Result<(), String> {
+        self.silence_ring();
         self.tracker.declined_by_user();
-        self.with_link(HandsFree::end_call)
+        self.end_call()
+    }
+
+    fn end_call(&mut self) -> Result<(), String> {
+        if self.remote_ready() {
+            self.call_audio.send(PhoneCommand::End)
+        } else {
+            self.with_link(HandsFree::end_call)
+        }
+    }
+
+    /// Stops the ring for the ringing call, right away and for good.
+    fn silence_ring(&mut self) {
+        self.ring_silenced_for = self.tracker.call().map(|call| call.started_at_ms);
+        self.ringer = None;
+    }
+
+    /// Rings for an incoming call, and beeps softly for a call waiting while
+    /// this one's audio is on the Mac, until the phone moves on.
+    fn follow_call_for_ringer(&mut self) {
+        let wanted = match self.tracker.call() {
+            _ if !self.settings.ringtone => None,
+            Some(call) if call.phase == CallPhase::Ringing => {
+                (self.ring_silenced_for != Some(call.started_at_ms)).then_some(Tone::Ring)
+            }
+            Some(_) if self.tracker.waiting().is_some() && self.call_audio.is_live() => Some(Tone::Waiting),
+            _ => None,
+        };
+        if self.ringer.as_ref().map(|(tone, _)| *tone) == wanted {
+            return;
+        }
+        self.ringer = wanted.map(|tone| {
+            let speaker = match tone {
+                Tone::Ring => self.settings.ringer_device.clone(),
+                Tone::Waiting => self.settings.speaker.clone(),
+            };
+            (tone, Ringer::start(tone, speaker, report_ringer_problem))
+        });
+    }
+
+    /// Settings' "Play ringtone": about one round, on the chosen speaker.
+    pub fn preview_ringtone(&mut self) {
+        self.preview_generation += 1;
+        let generation = self.preview_generation;
+        let speaker = self.settings.ringer_device.clone();
+        self.preview = Some(Ringer::start(Tone::Ring, speaker, report_ringer_problem));
+        main_thread::after(PREVIEW_LENGTH, move |service| {
+            if service.preview_generation == generation {
+                service.preview = None;
+            }
+        });
+    }
+
+    fn ringer_failed(&mut self, message: String) {
+        self.ui_log(LogLevel::Warn, format!("Couldn't play the ringtone: {message}"));
     }
 
     pub fn hang_up(&mut self) -> Result<(), String> {
-        self.with_link(HandsFree::end_call)
+        self.end_call()
     }
 
     pub fn send_dtmf(&mut self, key: char) -> Result<(), String> {
@@ -394,6 +695,7 @@ impl PhoneService {
                     format!("Couldn't set up the Bluetooth link: {error}"),
                 );
                 self.schedule_retry();
+                self.follow_link_for_remote_calls();
             }
         }
         self.emit_state();
@@ -447,15 +749,21 @@ impl PhoneService {
             }
             _ => {}
         }
-        let update = self.tracker.apply(&event, now_ms());
+        self.apply_call_event(&event);
+        self.emit_state();
+    }
+
+    /// Follows a call event, from Bluetooth or from the phone's helper.
+    fn apply_call_event(&mut self, event: &HfpEvent) {
+        let update = self.tracker.apply(event, now_ms());
         self.follow_call_for_audio();
+        self.follow_call_for_ringer();
         if update.ringing {
             self.on_ringing();
         }
         if let Some(record) = update.finished {
             self.record_call(record);
         }
-        self.emit_state();
     }
 
     fn on_connected(&mut self) {
@@ -485,12 +793,91 @@ impl PhoneService {
                 format!("Couldn't ask the phone for its details: {failure}"),
             );
         }
+        self.schedule_contacts_sync();
+        self.follow_link_for_remote_calls();
+    }
+
+    /// Syncs contacts shortly after connecting, if they're due.
+    fn schedule_contacts_sync(&mut self) {
+        let attempt = self.attempt;
+        main_thread::after(CONTACTS_DELAY, move |service| {
+            if service.attempt != attempt || !service.settings.contacts {
+                return;
+            }
+            let Ok(address) = service.connected_phone_address() else {
+                return;
+            };
+            if service.contacts.due(&address, now_ms()) {
+                // Failures are reported and shown in Settings by start_contacts_sync.
+                service.start_contacts_sync(&address).ok();
+            }
+        });
+    }
+
+    fn start_contacts_sync(&mut self, address: &str) -> Result<(), String> {
+        let started = self.contacts.start(address, |generation, result| {
+            main_thread::post(move |service| service.on_contacts_synced(generation, result));
+        });
+        match &started {
+            Ok(()) => {
+                let generation = self.contacts.generation();
+                main_thread::after(CONTACTS_TIMEOUT, move |service| {
+                    service.contacts_timed_out(generation);
+                });
+            }
+            Err(message) => self.report(LogLevel::Warn, "contactsSyncFailed", message.clone()),
+        }
+        self.emit_state();
+        started
+    }
+
+    fn on_contacts_synced(&mut self, generation: u64, result: PullResult) {
+        let Some(outcome) = self.contacts.finish(generation, result, now_ms()) else {
+            return;
+        };
+        match outcome {
+            Synced::Contacts(count) => {
+                self.report(LogLevel::Info, "contactsSynced", format!("Got {count} contacts from the phone"));
+                if let Err(error) = self.store.save_contacts(&self.contacts.to_saved()) {
+                    self.report(
+                        LogLevel::Error,
+                        "contactsSaveFailed",
+                        format!("Couldn't save the contacts: {error}"),
+                    );
+                }
+                self.emit(CONTACTS_EVENT, ());
+                self.emit(HISTORY_EVENT, ());
+            }
+            Synced::Failed(error) => self.report(LogLevel::Warn, "contactsSyncFailed", error.to_string()),
+        }
+        self.emit_state();
+    }
+
+    fn contacts_timed_out(&mut self, generation: u64) {
+        if self.contacts.time_out(generation, CONTACTS_TIMEOUT_MESSAGE) {
+            self.report(LogLevel::Warn, "contactsSyncTimedOut", CONTACTS_TIMEOUT_MESSAGE.to_owned());
+            self.emit_state();
+        }
+    }
+
+    fn connected_phone_address(&self) -> Result<String, String> {
+        self.connected_link()?;
+        self.selected_phone()
+            .map(|phone| phone.address.clone())
+            .ok_or_else(|| NO_PHONE_MESSAGE.to_owned())
+    }
+
+    /// The contact's name for a number, else the name the phone gave, if any.
+    fn caller_name(&self, number: Option<&str>, given: Option<&str>) -> Option<String> {
+        let saved = if self.settings.contacts { self.contacts.name_for(number) } else { None };
+        saved.or_else(|| given.map(str::to_owned))
     }
 
     fn on_link_lost(&mut self, log_name: &str, reason: String) {
         self.drop_link();
         self.report(LogLevel::Warn, log_name, reason);
         self.schedule_retry();
+        self.follow_link_for_remote_calls();
     }
 
     fn drop_link(&mut self) {
@@ -506,6 +893,8 @@ impl PhoneService {
         if let Some(record) = self.tracker.reset(now_ms()) {
             self.record_call(record);
         }
+        self.replay_remote_calls();
+        self.follow_call_for_ringer();
     }
 
     fn schedule_retry(&mut self) {
@@ -551,14 +940,18 @@ impl PhoneService {
         if call.phase != CallPhase::Ringing || Some(call.started_at_ms) != started_at_ms {
             return;
         }
-        let caller = caller_label(call.name.as_deref(), call.number.as_deref());
-        self.notify("Incoming call", &caller);
+        let name = self.caller_name(call.number.as_deref(), call.name.as_deref());
+        let caller = caller_label(name.as_deref(), call.number.as_deref());
+        // The ringtone does the ringing; the banner only sounds when it's off.
+        let sound = !self.settings.ringtone;
+        self.notify("Incoming call", &caller, sound);
     }
 
     fn record_call(&mut self, record: CallRecord) {
         if record.outcome == CallOutcome::Missed {
-            let caller = caller_label(record.name.as_deref(), record.number.as_deref());
-            self.notify("Missed call", &caller);
+            let name = self.caller_name(record.number.as_deref(), record.name.as_deref());
+            let caller = caller_label(name.as_deref(), record.number.as_deref());
+            self.notify("Missed call", &caller, true);
         }
         self.history.insert(0, record);
         self.history.truncate(MAX_HISTORY);
@@ -572,8 +965,14 @@ impl PhoneService {
         self.emit(HISTORY_EVENT, ());
     }
 
-    fn notify(&mut self, title: &str, body: &str) {
-        let shown = self.app.notification().builder().title(title).body(body).show();
+    /// macOS lets the user turn banners and their sounds off per app, in
+    /// System Settings › Notifications.
+    fn notify(&mut self, title: &str, body: &str, sound: bool) {
+        let mut builder = self.app.notification().builder().title(title).body(body);
+        if sound {
+            builder = builder.sound(NOTIFICATION_SOUND);
+        }
+        let shown = builder.show();
         if let Err(error) = shown {
             self.report(
                 LogLevel::Warn,
@@ -590,6 +989,11 @@ impl PhoneService {
     fn connected_link(&self) -> Result<&HandsFree, String> {
         match (&self.link, self.status) {
             (Some(link), LinkStatus::Connected) => Ok(link),
+            _ if self.remote_ready() => Err(
+                "That needs Bluetooth. Without it, PhoneBridge can dial, answer and hang up; \
+                 use the phone for the rest."
+                    .to_owned(),
+            ),
             _ => Err("The phone isn't connected.".to_owned()),
         }
     }
@@ -667,6 +1071,11 @@ fn caller_label(name: Option<&str>, number: Option<&str>) -> String {
         .filter(|label| !label.is_empty())
         .unwrap_or("Unknown number")
         .to_owned()
+}
+
+/// Ringers run on their own threads; their problems come back to the main one.
+fn report_ringer_problem(message: String) {
+    main_thread::post(move |service| service.ringer_failed(message));
 }
 
 fn file_level(level: LogLevel) -> log::Level {

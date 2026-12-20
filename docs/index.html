@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Make and take Android phone calls from your Mac with PhoneBridge.">
+  <title>PhoneBridge — Android calls on your Mac</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="nav shell">
+    <a class="brand" href="#top">PhoneBridge</a>
+    <nav aria-label="Primary navigation">
+      <a href="#how-it-works">How it works</a>
+      <a href="#setup">Setup</a>
+      <a href="#support">Support</a>
+      <a class="nav-download" href="https://github.com/AbinMadathil07/PhoneBridge/releases/latest">Download</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero shell">
+      <div class="hero-copy">
+        <p class="eyebrow">A small bridge between your Android phone and Mac</p>
+        <h1>Your phone calls, right on your Mac.</h1>
+        <p class="lede">Dial, answer, and talk through your Android phone from a focused macOS app. Calls still use your phone's SIM and carrier.</p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/AbinMadathil07/PhoneBridge/releases/latest">Download the latest beta</a>
+          <a class="button secondary" href="https://github.com/AbinMadathil07/PhoneBridge">View source on GitHub</a>
+        </div>
+        <p class="fine">macOS 13+ · Android phone · Bluetooth · Android 13+ for Mac call audio</p>
+      </div>
+      <div class="hero-art" aria-label="PhoneBridge app screenshots">
+        <img src="images/main.png" alt="PhoneBridge main call screen">
+        <img src="images/call.png" alt="PhoneBridge call screen">
+      </div>
+    </section>
+
+    <section class="band" id="how-it-works">
+      <div class="shell">
+        <p class="eyebrow">What it does</p>
+        <h2>Bluetooth for control. ADB for audio.</h2>
+        <div class="grid three">
+          <article><span>01</span><h3>Control calls</h3><p>Dial, answer, decline, hang up, use keypad tones, hold calls, and see caller information from the Mac.</p></article>
+          <article><span>02</span><h3>Talk on the Mac</h3><p>Carry call audio over USB, Wi-Fi, a phone hotspot, or Tailscale. PhoneBridge reconnects when a route drops.</p></article>
+          <article><span>03</span><h3>Keep your data local</h3><p>No account and no PhoneBridge server. Your call history and contacts stay on your Mac and phone.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="shell split" id="setup">
+      <div>
+        <p class="eyebrow">Getting started</p>
+        <h2>Setup takes a few minutes.</h2>
+        <p>Pair the phone with your Mac over Bluetooth. For Mac call audio, enable USB debugging and install Android platform tools, then let PhoneBridge check the phone.</p>
+      </div>
+      <ol class="steps">
+        <li><strong>Pair</strong><span>Pair your Android phone in macOS Bluetooth settings.</span></li>
+        <li><strong>Connect</strong><span>Install <code>adb</code> with <code>brew install android-platform-tools</code>.</span></li>
+        <li><strong>Check</strong><span>Open PhoneBridge settings and choose USB, Wi-Fi, hotspot, or Tailscale.</span></li>
+      </ol>
+    </section>
+
+    <section class="band" id="support">
+      <div class="shell split support">
+        <div>
+          <p class="eyebrow">Support</p>
+          <h2>Help us make phone compatibility better.</h2>
+          <p>Phone audio support depends on the Android device. Tell us your phone model, Android version, and connection method when you report a problem.</p>
+        </div>
+        <div class="support-links">
+          <a href="https://github.com/AbinMadathil07/PhoneBridge/issues/new/choose">Report a problem <span>↗</span></a>
+          <a href="https://github.com/AbinMadathil07/PhoneBridge/discussions">Ask a question <span>↗</span></a>
+          <a href="https://github.com/AbinMadathil07/PhoneBridge/blob/main/README.md#troubleshooting">Read troubleshooting <span>↗</span></a>
+          <a href="https://github.com/AbinMadathil07/PhoneBridge/blob/main/README.md#privacy">Read the privacy notes <span>↗</span></a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="shell footer">
+    <span>PhoneBridge · MIT or Apache-2.0</span>
+    <span>Built for Android + macOS</span>
+  </footer>
+</body>
+</html>

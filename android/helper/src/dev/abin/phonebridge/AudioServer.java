@@ -5,9 +5,11 @@ import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
+import android.os.SystemClock;
 
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Serves call audio to the Mac over an abstract local socket, reached through
@@ -44,12 +46,28 @@ final class AudioServer {
         channel.sendText(Protocol.HELLO, "PhoneBridge " + Protocol.VERSION + " "
                 + Protocol.SAMPLE_RATE + " " + Protocol.FRAME_MS);
         CallWatcher watcher = new CallWatcher(channel, prebufferMs, muteMic);
+        PhoneCalls calls = startPhoneCalls(channel);
         try {
             watcher.start();
             receiveFromMac(channel, watcher);
         } finally {
+            if (calls != null) {
+                calls.stop();
+            }
             watcher.stop();
             client.close();
+        }
+    }
+
+    /** Call reports are extra: without them, call audio still works. */
+    private static PhoneCalls startPhoneCalls(Protocol.Channel channel) {
+        try {
+            PhoneCalls calls = new PhoneCalls(text -> channel.sendText(Protocol.PHONE, text));
+            calls.start();
+            return calls;
+        } catch (Exception error) {
+            sendQuietly(channel, Protocol.ERROR, "calls: " + describe(error));
+            return null;
         }
     }
 
@@ -62,6 +80,13 @@ final class AudioServer {
             }
             if (frame.type == Protocol.UPLINK) {
                 watcher.uplink(frame.payload);
+            } else if (frame.type == Protocol.COMMAND) {
+                String command = new String(frame.payload, StandardCharsets.UTF_8);
+                try {
+                    CallControl.run(command);
+                } catch (Exception error) {
+                    sendQuietly(channel, Protocol.ERROR, "command: " + describe(error));
+                }
             }
         }
     }
@@ -132,6 +157,8 @@ final class AudioServer {
                     } else if (!inCall && live != null) {
                         closeLive();
                         channel.sendText(Protocol.CALL, "0");
+                    } else if (live != null) {
+                        live.followMac(SystemClock.elapsedRealtime());
                     }
                     Thread.sleep(MODE_POLL_MS);
                 }
@@ -171,41 +198,64 @@ final class AudioServer {
 
     /** One live call: the caller's voice out, the Mac's microphone in. */
     private static final class LiveCall {
+        private final Protocol.Channel channel;
         private final Downlink downlink;
         private final int prefillFrames;
-        private final Boolean micWasMuted;
+        private final int bufferBytes;
+        /** Set when the "mute the phone's own microphone" setting is on. */
+        private final PhoneMic phoneMic;
+        private final UplinkRecovery recovery = new UplinkRecovery();
+        private boolean micProblemReported;
         private AudioTrack track;
         private long frames;
         private boolean closed;
 
-        private LiveCall(Protocol.Channel channel, int prebufferMs, Boolean micWasMuted) {
+        private LiveCall(Protocol.Channel channel, int prebufferMs, boolean muteMic) {
+            this.channel = channel;
             this.downlink = new Downlink(channel);
             this.prefillFrames = Math.max(1, prebufferMs / Protocol.FRAME_MS);
-            this.micWasMuted = micWasMuted;
+            this.bufferBytes = Math.max(Protocol.FRAME_BYTES * 6, prefillFrames * Protocol.FRAME_BYTES * 2);
+            this.phoneMic = muteMic ? new PhoneMic() : null;
             try {
-                track = CallAudio.openUplink(Math.max(Protocol.FRAME_BYTES * 6,
-                        prefillFrames * Protocol.FRAME_BYTES * 2));
+                track = CallAudio.openUplink(bufferBytes);
             } catch (Exception error) {
+                recovery.unsupported();
                 sendQuietly(channel, Protocol.ERROR, "uplink: " + describe(error));
             }
         }
 
         static LiveCall open(Protocol.Channel channel, int prebufferMs, boolean muteMic) {
-            Boolean micWasMuted = null;
-            if (muteMic) {
-                try {
-                    micWasMuted = CallAudio.setPhoneMicMuted(true);
-                } catch (Exception error) {
-                    sendQuietly(channel, Protocol.ERROR, "mute: " + describe(error));
-                }
-            }
-            LiveCall call = new LiveCall(channel, prebufferMs, micWasMuted);
+            LiveCall call = new LiveCall(channel, prebufferMs, muteMic);
             call.downlink.start();
             return call;
         }
 
+        /** Mutes the phone's own microphone while the Mac's audio goes into the call. */
+        void followMac(long now) {
+            if (phoneMic == null) {
+                return;
+            }
+            PhoneMic.Step step = phoneMic.next(now);
+            if (step != PhoneMic.Step.NONE) {
+                setPhoneMicMuted(step == PhoneMic.Step.MUTE);
+            }
+        }
+
+        private void setPhoneMicMuted(boolean muted) {
+            try {
+                PhoneMic.apply(muted);
+            } catch (Exception error) {
+                if (!muted) {
+                    System.out.println("ERROR unmuting the phone microphone: " + describe(error));
+                } else if (!micProblemReported) {
+                    micProblemReported = true;
+                    sendQuietly(channel, Protocol.ERROR, "mute: " + describe(error));
+                }
+            }
+        }
+
         synchronized void uplink(byte[] pcm) {
-            if (closed || track == null) {
+            if (closed || (track == null && !reopen())) {
                 return;
             }
             // 16-bit samples: a stray odd byte would shift every later sample.
@@ -213,11 +263,37 @@ final class AudioServer {
             if (written < 0) {
                 track.release();
                 track = null;
+                recovery.dropped(SystemClock.elapsedRealtime());
+                if (recovery.firstReport()) {
+                    sendQuietly(channel, Protocol.STATUS, "uplink: dropped " + written);
+                }
                 return;
+            }
+            if (phoneMic != null) {
+                phoneMic.heardMac(SystemClock.elapsedRealtime());
             }
             frames++;
             if (frames == prefillFrames) {
                 track.play();
+            }
+        }
+
+        /** Opens the uplink again after the phone dropped it; false until it's time, or if that fails. */
+        private boolean reopen() {
+            long now = SystemClock.elapsedRealtime();
+            if (!recovery.shouldReopen(now)) {
+                return false;
+            }
+            try {
+                track = CallAudio.openUplink(bufferBytes);
+                frames = 0;
+                return true;
+            } catch (Exception error) {
+                recovery.reopenFailed(now);
+                if (recovery.firstReport()) {
+                    sendQuietly(channel, Protocol.STATUS, "uplink: reopen failed " + describe(error));
+                }
+                return false;
             }
         }
 
@@ -228,12 +304,8 @@ final class AudioServer {
                 track.release();
                 track = null;
             }
-            if (micWasMuted != null) {
-                try {
-                    CallAudio.setPhoneMicMuted(micWasMuted);
-                } catch (Exception error) {
-                    System.out.println("ERROR restoring the phone microphone: " + describe(error));
-                }
+            if (phoneMic != null && phoneMic.isMuted()) {
+                setPhoneMicMuted(false);
             }
         }
     }

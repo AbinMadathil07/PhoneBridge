@@ -49,13 +49,8 @@ impl HelperProcess {
     pub(crate) fn start(adb: &Adb, serial: &str, prebuffer_ms: u32, mute_phone_mic: bool) -> Result<Self, String> {
         install(adb, serial)?;
         let socket = socket_name();
-        let mut command =
-            format!("CLASSPATH={REMOTE_JAR} app_process / {MAIN_CLASS} serve {socket} {prebuffer_ms}");
-        if mute_phone_mic {
-            command.push_str(" mute-mic");
-        }
         let mut child = adb
-            .spawn_shell(serial, &command)
+            .spawn_shell(serial, &serve_command(&socket, prebuffer_ms, mute_phone_mic))
             .map_err(|error| format!("Couldn't start the phone helper: {error}"))?;
         let ready = watch_output(&mut child);
         let outcome = match ready.recv_timeout(READY_TIMEOUT) {
@@ -90,6 +85,18 @@ impl Drop for HelperProcess {
             log::warn!("logName=forwardRemoveFailed, port={}, error={error}", self.port);
         }
     }
+}
+
+/// adbd hangs up on the helper when the adb connection drops. Ignoring that
+/// lets the helper notice the link closing and give a muted phone microphone
+/// back to the call before it exits.
+fn serve_command(socket: &str, prebuffer_ms: u32, mute_phone_mic: bool) -> String {
+    let mut command =
+        format!("trap '' HUP; CLASSPATH={REMOTE_JAR} app_process / {MAIN_CLASS} serve {socket} {prebuffer_ms}");
+    if mute_phone_mic {
+        command.push_str(" mute-mic");
+    }
+    command
 }
 
 fn stop_child(child: &mut Child) {
@@ -205,6 +212,14 @@ mod tests {
         // A dex jar is a zip file.
         assert_eq!(&HELPER_JAR[..2], b"PK");
         assert_ne!(fnv1a(b"a"), fnv1a(b"b"));
+    }
+
+    #[test]
+    fn serves_through_hang_ups() {
+        let command = serve_command("phonebridge-1-2", 100, true);
+        assert!(command.starts_with("trap '' HUP; "), "{command}");
+        assert!(command.ends_with(&format!("{MAIN_CLASS} serve phonebridge-1-2 100 mute-mic")), "{command}");
+        assert!(serve_command("phonebridge-1-2", 60, false).ends_with("serve phonebridge-1-2 60"));
     }
 
     #[test]

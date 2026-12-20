@@ -1,7 +1,9 @@
 //! Runs call audio over adb (crates/callaudio): started for calls the phone
 //! reports over Bluetooth, or by hand from the window.
 
-use callaudio::{Adb, ConnectionMode, ConnectionPrefs, Session, SessionConfig, SessionEvent};
+use std::time::Duration;
+
+use callaudio::{Adb, ConnectionMode, ConnectionPrefs, PhoneCommand, Session, SessionConfig, SessionEvent};
 use serde::{Deserialize, Serialize};
 
 use crate::store::Settings;
@@ -23,6 +25,19 @@ pub struct AudioSettings {
     pub microphone: Option<String>,
     pub speaker: Option<String>,
     pub mute_phone_mic: bool,
+    /// Ring on this Mac for incoming calls, on `ringer_device`.
+    #[serde(default = "on")]
+    pub ringtone: bool,
+    #[serde(default)]
+    pub ringer_device: Option<String>,
+    /// Follow and place calls over this connection while Bluetooth isn't connected.
+    #[serde(default = "on")]
+    pub remote_calls: bool,
+}
+
+/// Settings a window from before they existed doesn't send stay on.
+fn on() -> bool {
+    true
 }
 
 impl AudioSettings {
@@ -35,6 +50,9 @@ impl AudioSettings {
             microphone: settings.microphone.clone(),
             speaker: settings.speaker.clone(),
             mute_phone_mic: settings.mute_phone_mic,
+            ringtone: settings.ringtone,
+            ringer_device: settings.ringer_device.clone(),
+            remote_calls: settings.remote_calls,
         }
     }
 
@@ -45,7 +63,7 @@ impl AudioSettings {
             None | Some("") => None,
             Some(typed) => Some(callaudio::normalize_address(typed)?),
         };
-        for id in [&mut self.microphone, &mut self.speaker] {
+        for id in [&mut self.microphone, &mut self.speaker, &mut self.ringer_device] {
             if id.as_deref().is_some_and(str::is_empty) {
                 *id = None;
             }
@@ -72,6 +90,9 @@ impl AudioSettings {
         settings.microphone = self.microphone;
         settings.speaker = self.speaker;
         settings.mute_phone_mic = self.mute_phone_mic;
+        settings.ringtone = self.ringtone;
+        settings.ringer_device = self.ringer_device;
+        settings.remote_calls = self.remote_calls;
     }
 }
 
@@ -101,6 +122,8 @@ pub struct CallAudioView {
     pub enabled: bool,
     pub state: AudioState,
     pub warning: Option<String>,
+    /// The call screen's Mute button is on.
+    pub mic_muted: bool,
 }
 
 pub fn locate_adb() -> Result<Adb, String> {
@@ -121,6 +144,21 @@ pub struct Note {
     pub problem: bool,
 }
 
+/// How long to wait before each try at reconnecting call audio that dropped.
+const RECONNECT_DELAYS: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+];
+
+/// Call audio that dropped is worth reconnecting while it is turned on and
+/// either was started by hand or the call it was started for is still going.
+pub fn worth_reconnecting(enabled: bool, started_by_call: bool, call_in_progress: bool) -> bool {
+    enabled && (!started_by_call || call_in_progress)
+}
+
 #[derive(Default)]
 pub struct CallAudio {
     session: Option<Session>,
@@ -129,20 +167,97 @@ pub struct CallAudio {
     state: AudioState,
     warning: Option<String>,
     started_by_call: bool,
+    /// Tries since call audio last reached the phone.
+    reconnects: usize,
 }
 
 impl CallAudio {
     pub fn view(&self, enabled: bool) -> CallAudioView {
-        CallAudioView { enabled, state: self.state.clone(), warning: self.warning.clone() }
+        CallAudioView {
+            enabled,
+            state: self.state.clone(),
+            warning: self.warning.clone(),
+            mic_muted: self.session.as_ref().is_some_and(Session::is_muted),
+        }
+    }
+
+    /// The Mute button; it applies only while a call's audio is on this Mac.
+    pub fn set_microphone_muted(&mut self, muted: bool) -> Result<(), String> {
+        match (&self.session, &self.state) {
+            (Some(session), AudioState::Live { .. }) => {
+                session.set_muted(muted);
+                Ok(())
+            }
+            _ => Err("Mute works while the call's audio is on this Mac.".to_owned()),
+        }
     }
 
     pub fn is_running(&self) -> bool {
         self.session.is_some()
     }
 
+    /// A call's audio is going through the Mac right now.
+    pub fn is_live(&self) -> bool {
+        matches!(self.state, AudioState::Live { .. })
+    }
+
+    /// The phone's helper is reachable: ready for a call, or carrying one.
+    pub fn is_connected(&self) -> bool {
+        self.session.is_some() && matches!(self.state, AudioState::Ready { .. } | AudioState::Live { .. })
+    }
+
+    /// How the Mac reaches the phone right now, such as "Tailscale (same network)".
+    pub fn route(&self) -> Option<&str> {
+        match &self.state {
+            AudioState::Ready { via } | AudioState::Live { via } if self.session.is_some() => Some(via),
+            _ => None,
+        }
+    }
+
+    /// Hands a call command to the phone's helper, when one is connected.
+    pub fn send(&self, command: PhoneCommand) -> Result<(), String> {
+        match &self.session {
+            Some(session) if self.is_connected() => session.send(command),
+            _ => Err("The phone isn't connected.".to_owned()),
+        }
+    }
+
+    /// A reconnect is scheduled and hasn't run yet.
+    pub fn is_reconnecting(&self) -> bool {
+        self.session.is_none() && self.reconnects > 0 && matches!(self.state, AudioState::Connecting { .. })
+    }
+
     /// Started because of a call (rather than by hand), so it ends with the call.
     pub fn follows_call(&self) -> bool {
         self.session.is_some() && self.started_by_call
+    }
+
+    /// Whether the last session was started for a call, even after it stopped.
+    pub fn started_by_call(&self) -> bool {
+        self.started_by_call
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The wait before the next reconnect, shown in the window, or `None`
+    /// once the tries are used up and it stays off until started again.
+    pub fn next_reconnect(&mut self) -> Option<Duration> {
+        let delay = RECONNECT_DELAYS.get(self.reconnects).copied()?;
+        self.reconnects += 1;
+        if let AudioState::Failed { message } = &self.state {
+            self.warning = Some(message.clone());
+        }
+        self.state = AudioState::Connecting {
+            step: format!("Call audio dropped; reconnecting in {} s…", delay.as_secs()),
+        };
+        Some(delay)
+    }
+
+    /// A fresh start, by hand or for a new call, gets all its tries back.
+    pub fn reset_reconnects(&mut self) {
+        self.reconnects = 0;
     }
 
     /// `on_event` must hand the events to the main thread; each carries the
@@ -201,10 +316,12 @@ impl CallAudio {
                 note(step, false)
             }
             SessionEvent::Ready { via } => {
+                self.reconnects = 0;
                 self.state = AudioState::Ready { via: via.label().to_owned() };
                 note(format!("Call audio is ready over {}", via.label()), false)
             }
             SessionEvent::Live { via } => {
+                self.reconnects = 0;
                 self.state = AudioState::Live { via: via.label().to_owned() };
                 note(format!("Call audio is on this Mac, over {}", via.label()), false)
             }
@@ -212,6 +329,9 @@ impl CallAudio {
                 self.warning = Some(message.clone());
                 note(message, true)
             }
+            SessionEvent::Notice { message } => note(message, false),
+            // The service follows these itself, as calls rather than audio.
+            SessionEvent::Calls(_) => None,
             SessionEvent::Stopped { error } => {
                 // The session thread has finished, so dropping it doesn't wait.
                 self.session = None;
@@ -245,11 +365,11 @@ mod tests {
     #[test]
     fn follows_session_events() {
         let mut audio = CallAudio { generation: 1, ..CallAudio::default() };
-        audio.apply(1, SessionEvent::Ready { via: Via::Tailscale });
-        assert_eq!(audio.state, AudioState::Ready { via: "Tailscale".into() });
-        let live = audio.apply(1, SessionEvent::Live { via: Via::Tailscale }).unwrap();
-        assert!(live.message.contains("Tailscale") && !live.problem);
-        assert_eq!(audio.state, AudioState::Live { via: "Tailscale".into() });
+        audio.apply(1, SessionEvent::Ready { via: Via::TailscaleLocal });
+        assert_eq!(audio.state, AudioState::Ready { via: "Tailscale (same network)".into() });
+        let live = audio.apply(1, SessionEvent::Live { via: Via::TailscaleRelay }).unwrap();
+        assert!(live.message.contains("Tailscale (relayed)") && !live.problem);
+        assert_eq!(audio.state, AudioState::Live { via: "Tailscale (relayed)".into() });
 
         let warning = audio
             .apply(1, SessionEvent::Warning { message: "Speaker problem".into() })
@@ -260,6 +380,112 @@ mod tests {
         audio.apply(1, SessionEvent::Stopped { error: Some("No phone on USB".into()) });
         assert_eq!(audio.state, AudioState::Failed { message: "No phone on USB".into() });
         assert!(!audio.is_running());
+    }
+
+    #[test]
+    fn ringtone_settings_save_without_reconnecting_call_audio() {
+        let mut settings = Settings::default();
+        let change = AudioSettings { ringtone: false, ringer_device: Some("speakers".into()), ..chosen() };
+        assert!(!change.differs_for_session(&settings), "the ringer has nothing to do with the link");
+        change.apply_to(&mut settings);
+        assert!(!settings.ringtone);
+        assert_eq!(settings.ringer_device.as_deref(), Some("speakers"));
+        let blank = AudioSettings { ringer_device: Some(String::new()), ..chosen() }.validated().unwrap();
+        assert_eq!(blank.ringer_device, None, "an empty id means the system default");
+    }
+
+    #[test]
+    fn older_windows_leave_the_ringtone_on() {
+        let sent = r#"{"enabled": true, "connectionMode": "automatic", "customAddress": null,
+                       "microphone": null, "speaker": null, "mutePhoneMic": false}"#;
+        let settings: AudioSettings = serde_json::from_str(sent).unwrap();
+        assert!(settings.ringtone);
+        assert_eq!(settings.ringer_device, None);
+    }
+
+    #[test]
+    fn call_commands_need_a_connected_helper() {
+        let mut audio = CallAudio { generation: 1, ..CallAudio::default() };
+        assert!(audio.send(PhoneCommand::Answer).unwrap_err().contains("isn't connected"));
+        audio.apply(1, SessionEvent::Ready { via: Via::TailscaleLocal });
+        assert!(!audio.is_connected(), "a state without a running session isn't a connection");
+        assert_eq!(audio.route(), None);
+        assert!(audio.send(PhoneCommand::Dial("+919812345678".into())).is_err());
+    }
+
+    #[test]
+    fn a_scheduled_reconnect_counts_as_reconnecting() {
+        let mut audio = CallAudio { generation: 1, ..CallAudio::default() };
+        assert!(!audio.is_reconnecting());
+        audio.apply(1, SessionEvent::Stopped { error: Some("The audio link broke".into()) });
+        audio.next_reconnect();
+        assert!(audio.is_reconnecting());
+        audio.stop();
+        assert!(!audio.is_reconnecting(), "stopping by hand cancels it");
+    }
+
+    #[test]
+    fn live_only_while_a_call_is_on_the_mac() {
+        let mut audio = CallAudio { generation: 1, ..CallAudio::default() };
+        assert!(!audio.is_live());
+        audio.apply(1, SessionEvent::Live { via: Via::Usb });
+        assert!(audio.is_live());
+        audio.apply(1, SessionEvent::Ready { via: Via::Usb });
+        assert!(!audio.is_live());
+    }
+
+    #[test]
+    fn reconnects_back_off_and_then_stop() {
+        let mut audio = CallAudio::default();
+        let waits: Vec<u64> = std::iter::from_fn(|| audio.next_reconnect().map(|d| d.as_secs())).collect();
+        assert_eq!(waits, vec![1, 2, 4, 8, 15]);
+        assert!(audio.next_reconnect().is_none(), "gives up after the last try");
+        audio.reset_reconnects();
+        assert_eq!(audio.next_reconnect(), Some(Duration::from_secs(1)), "a fresh start gets its tries back");
+    }
+
+    #[test]
+    fn reaching_the_phone_again_resets_the_tries() {
+        let mut audio = CallAudio { generation: 1, ..CallAudio::default() };
+        audio.next_reconnect();
+        audio.next_reconnect();
+        audio.apply(1, SessionEvent::Ready { via: Via::TailscaleLocal });
+        assert_eq!(audio.next_reconnect(), Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_drop_keeps_its_reason_while_reconnecting() {
+        let mut audio = CallAudio { generation: 1, ..CallAudio::default() };
+        audio.apply(1, SessionEvent::Stopped { error: Some("The audio link broke".into()) });
+        audio.next_reconnect();
+        let view = audio.view(true);
+        assert!(matches!(&view.state, AudioState::Connecting { step } if step.contains("reconnecting in 1 s")));
+        assert_eq!(view.warning.as_deref(), Some("The audio link broke"));
+    }
+
+    #[test]
+    fn reconnects_only_while_still_wanted() {
+        assert!(worth_reconnecting(true, false, false), "started by hand: keep it ready");
+        assert!(worth_reconnecting(true, true, true), "the call is still going");
+        assert!(!worth_reconnecting(true, true, false), "the call it was for has ended");
+        assert!(!worth_reconnecting(false, false, true), "call audio was turned off");
+    }
+
+    #[test]
+    fn helper_notes_go_to_the_log_without_warning() {
+        let mut audio = CallAudio { generation: 1, ..CallAudio::default() };
+        let note = audio.apply(1, SessionEvent::Notice { message: "uplink reopened".into() }).unwrap();
+        assert!(!note.problem);
+        assert_eq!(audio.view(true).warning, None);
+    }
+
+    #[test]
+    fn mute_needs_live_call_audio() {
+        let mut audio = CallAudio { generation: 1, ..CallAudio::default() };
+        assert!(audio.set_microphone_muted(true).unwrap_err().contains("call's audio"));
+        audio.apply(1, SessionEvent::Live { via: Via::Usb });
+        assert!(audio.set_microphone_muted(true).is_err(), "no session is running");
+        assert!(!audio.view(true).mic_muted);
     }
 
     fn chosen() -> AudioSettings {

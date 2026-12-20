@@ -11,17 +11,21 @@
 mod adb;
 mod helper;
 mod network;
+mod phone;
 mod playout;
 mod protocol;
 mod resample;
+mod ringer;
 mod session;
 mod sound;
 
-pub use adb::{Adb, AdbDevice, AdbError, ConnectFailure};
+pub use adb::{shell_quote, Adb, AdbDevice, AdbError, ConnectFailure};
 pub use helper::{check_support, PhoneSupport};
 pub use network::{
     find_phone, normalize_address, set_up_wireless, tailscale_android_peers, wifi_router, ConnectionMode,
     ConnectionPrefs, TailscalePeer, Target, Via, WirelessSetup,
 };
+pub use phone::{parse_call_report, CallReport, CallSetupState, PhoneCommand};
+pub use ringer::{Ringer, Tone};
 pub use session::{Session, SessionConfig, SessionEvent};
 pub use sound::{input_devices, output_devices, SoundDevice};

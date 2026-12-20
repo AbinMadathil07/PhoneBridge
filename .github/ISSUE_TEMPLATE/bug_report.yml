@@ -1,0 +1,55 @@
+name: Bug report
+description: Report a PhoneBridge problem with enough detail to investigate it.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not include phone numbers, contact names, or private logs.
+  - type: input
+    id: phone
+    attributes:
+      label: Android phone and model
+      placeholder: Google Pixel 9, Samsung Galaxy S25, etc.
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version
+      placeholder: Android 15
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: macOS 15.6
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Call-audio connection
+      options:
+        - USB
+        - Same Wi-Fi
+        - Phone hotspot
+        - Tailscale
+        - Bluetooth only
+        - Not applicable
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened?
+      description: Include steps to reproduce and the expected result.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant redacted log output
+      description: Remove names, phone numbers, IP addresses, and other private data.

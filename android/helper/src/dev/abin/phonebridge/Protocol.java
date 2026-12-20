@@ -31,6 +31,10 @@ final class Protocol {
     static final int STATUS = 'S';
     /** Phone to Mac: "1" when a call's audio is live, "0" when it ends. */
     static final int CALL = 'C';
+    /** Phone to Mac: the calls, as "setup=… active=… held=… [number=…]" (see CallIndicators). */
+    static final int PHONE = 'P';
+    /** Mac to phone: "dial NUMBER", "answer" or "end", for when Bluetooth isn't connected. */
+    static final int COMMAND = 'K';
     /** Mac to phone: stop. */
     static final int QUIT = 'Q';
 
