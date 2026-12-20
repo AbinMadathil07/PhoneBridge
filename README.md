@@ -258,9 +258,11 @@ cargo run -p phonebook --example pull
 ### Shipping your own builds
 
 - `npm run build` creates both `PhoneBridge.app` and a `.dmg`.
-- The GitHub Actions workflow at `.github/workflows/release.yml` runs tests,
-  builds the bundles, creates SHA-256 checksums, and attaches them to a GitHub
-  Release when you push a `vX.Y.Z` tag.
+- The GitHub Actions workflow at `.github/workflows/ci.yml` runs Rust tests on
+  pushes to `main` and pull requests.
+- The GitHub Actions workflow at `.github/workflows/release.yml` builds signed
+  and notarized bundles, creates SHA-256 checksums, and attaches them to a
+  GitHub Release when you push a `vX.Y.Z` tag.
 - Public downloads should be Developer ID signed and notarized. The workflow
   requires these repository secrets, and fails before building if any are
   missing:
