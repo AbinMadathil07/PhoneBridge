@@ -1,0 +1,57 @@
+name: Dev preview macOS app (unsigned)
+
+on:
+  push:
+    tags:
+      - 'preview-v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-preview:
+    runs-on: macos-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build unsigned macOS bundles
+        run: npm run tauri build -- --bundles app,dmg
+
+      - name: Generate checksums
+        run: shasum -a 256 target/release/bundle/dmg/* > target/release/bundle/dmg/SHA256SUMS.txt
+
+      - name: Publish unsigned prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          generate_release_notes: true
+          name: "UNSIGNED DEV PREVIEW ${{ github.ref_name }}"
+          body: |
+            ⚠️ This build is unsigned and not notarized.
+
+            For trusted testers only.
+
+            macOS install notes:
+            - Open the DMG, drag `PhoneBridge.app` to Applications.
+            - If blocked by Gatekeeper, right-click `PhoneBridge.app` and choose Open.
+            - If needed, remove quarantine on your own machine:
+              `xattr -dr com.apple.quarantine /Applications/PhoneBridge.app`
+          files: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/dmg/SHA256SUMS.txt

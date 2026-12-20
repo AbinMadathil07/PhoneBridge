@@ -263,6 +263,10 @@ cargo run -p phonebook --example pull
 - The GitHub Actions workflow at `.github/workflows/release.yml` builds signed
   and notarized bundles, creates SHA-256 checksums, and attaches them to a
   GitHub Release when you push a `vX.Y.Z` tag.
+- The GitHub Actions workflow at `.github/workflows/dev-preview.yml` builds an
+  unsigned prerelease for trusted testers when you push a
+  `preview-vX.Y.Z` tag. It is marked as prerelease and should not be used as a
+  normal public release.
 - Public downloads should be Developer ID signed and notarized. The workflow
   requires these repository secrets, and fails before building if any are
   missing:
@@ -277,6 +281,11 @@ cargo run -p phonebook --example pull
 - The release workflow imports the certificate on the GitHub macOS runner,
   signs the app and DMG, notarizes them, and staples the notarization ticket.
   Do not publish an unsigned build as a normal release.
+- Unsigned preview install notes (tester machines only):
+  - Download the preview `.dmg`, copy `PhoneBridge.app` into Applications.
+  - If Gatekeeper blocks it, right-click `PhoneBridge.app` and choose **Open**.
+  - If needed on a tester machine they control, run
+    `xattr -dr com.apple.quarantine /Applications/PhoneBridge.app`.
 - Clean-Mac validation for each beta/public release:
   - Download the release `.dmg` on a Mac that has never run PhoneBridge.
   - Run `spctl -a -t open --context context:primary-signature -v PhoneBridge.dmg`
