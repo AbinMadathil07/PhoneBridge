@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::audio::CallAudioView;
 use crate::calls::{Call, WaitingCall};
+use crate::contacts::ContactsView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +37,11 @@ pub struct Snapshot {
     pub auto_connect: bool,
     /// Call audio over adb (cable, Wi-Fi, hotspot or Tailscale).
     pub call_audio: CallAudioView,
+    /// The phone's contacts, for caller names.
+    pub contacts: ContactsView,
+    /// While Bluetooth isn't connected and calls go over call audio's
+    /// connection instead: its route, such as "Tailscale (same network)".
+    pub remote_calls: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -2,7 +2,7 @@
 //! network, the phone's hotspot, Tailscale, or an address they typed. Nothing
 //! here is tied to one phone or Mac; every address is discovered or entered.
 
-use std::net::{Ipv4Addr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
@@ -45,7 +45,12 @@ pub enum Via {
     Usb,
     Wifi,
     Hotspot,
+    /// Tailscale, directly across the internet (or a path not yet known).
     Tailscale,
+    /// Tailscale, directly over the network both are on: a LAN or the phone's hotspot.
+    TailscaleLocal,
+    /// Tailscale, through one of its relay servers: works anywhere, with more delay.
+    TailscaleRelay,
     Address,
 }
 
@@ -55,7 +60,9 @@ impl Via {
             Self::Usb => "USB cable",
             Self::Wifi => "Wi-Fi",
             Self::Hotspot => "the phone's hotspot",
-            Self::Tailscale => "Tailscale",
+            Self::Tailscale => "Tailscale (direct)",
+            Self::TailscaleLocal => "Tailscale (same network)",
+            Self::TailscaleRelay => "Tailscale (relayed)",
             Self::Address => "a custom address",
         }
     }
@@ -64,9 +71,13 @@ impl Via {
     pub fn buffer_ms(self) -> u32 {
         match self {
             Self::Usb => 60,
-            Self::Wifi | Self::Hotspot | Self::Address => 100,
-            Self::Tailscale => 150,
+            Self::Wifi | Self::Hotspot | Self::Address | Self::TailscaleLocal => 100,
+            Self::Tailscale | Self::TailscaleRelay => 150,
         }
+    }
+
+    fn is_tailscale(self) -> bool {
+        matches!(self, Self::Tailscale | Self::TailscaleLocal | Self::TailscaleRelay)
     }
 }
 
@@ -111,10 +122,24 @@ pub fn find_phone(adb: &Adb, prefs: &ConnectionPrefs) -> Result<Target, String> 
                 .custom_address
                 .as_deref()
                 .ok_or("Type the phone's address in Settings first.")?;
-            reach(adb, &devices, &normalize_address(typed)?, Via::Address)
+            connect_checked(adb, &devices, &normalize_address(typed)?, Via::Address)
         }
         ConnectionMode::Automatic => automatic(adb, &devices, prefs),
     }
+}
+
+/// How Tailscale reaches `ip` right now. `tailscale ping` keeps trying until
+/// a direct path forms, so its last answer is the most current one.
+pub fn tailscale_route(ip: &str) -> Option<Via> {
+    let output = Command::new(tailscale_cli()?)
+        .args(["ping", "--c", "4", "--timeout", "2s", ip])
+        .output()
+        .ok()?;
+    parse_tailscale_ping(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn tailscale_cli() -> Option<PathBuf> {
+    TAILSCALE_CLIS.iter().map(PathBuf::from).find(|path| path.exists())
 }
 
 /// With the phone on USB: turns on adb over Wi-Fi (until the phone restarts)
@@ -149,11 +174,7 @@ pub fn wifi_router() -> Option<String> {
 }
 
 pub fn tailscale_android_peers() -> Result<Vec<TailscalePeer>, String> {
-    let cli = TAILSCALE_CLIS
-        .iter()
-        .map(PathBuf::from)
-        .find(|path| path.exists())
-        .ok_or("Tailscale isn't installed on this Mac (tailscale.com/download).")?;
+    let cli = tailscale_cli().ok_or("Tailscale isn't installed on this Mac (tailscale.com/download).")?;
     let output = Command::new(cli)
         .args(["status", "--json"])
         .output()
@@ -181,7 +202,7 @@ fn usb(devices: &[AdbDevice]) -> Result<Target, String> {
 fn wifi(adb: &Adb, devices: &[AdbDevice], saved: Option<&str>) -> Result<Target, String> {
     let mut last_error = None;
     if let Some(address) = saved {
-        match reach(adb, devices, address, Via::Wifi) {
+        match connect_checked(adb, devices, address, Via::Wifi) {
             Ok(target) => return Ok(target),
             Err(error) => last_error = Some(error),
         }
@@ -189,7 +210,7 @@ fn wifi(adb: &Adb, devices: &[AdbDevice], saved: Option<&str>) -> Result<Target,
     match adb.mdns_addresses() {
         Ok(addresses) => {
             for address in addresses {
-                match reach(adb, devices, &address, Via::Wifi) {
+                match connect_checked(adb, devices, &address, Via::Wifi) {
                     Ok(target) => return Ok(target),
                     Err(error) => last_error = Some(error),
                 }
@@ -216,7 +237,7 @@ fn hotspot(adb: &Adb, devices: &[AdbDevice]) -> Result<Target, String> {
              (the phone forgets it when it restarts)."
         ));
     }
-    reach(adb, devices, &address, Via::Hotspot)
+    connect_checked(adb, devices, &address, Via::Hotspot)
 }
 
 fn tailscale(adb: &Adb, devices: &[AdbDevice]) -> Result<Target, String> {
@@ -228,7 +249,7 @@ fn tailscale(adb: &Adb, devices: &[AdbDevice]) -> Result<Target, String> {
     }
     let mut last_error = String::new();
     for peer in peers {
-        match reach(adb, devices, &format!("{}:{ADB_PORT}", peer.address), Via::Tailscale) {
+        match connect_checked(adb, devices, &format!("{}:{ADB_PORT}", peer.address), Via::Tailscale) {
             Ok(target) => return Ok(target),
             Err(error) => last_error = error,
         }
@@ -240,45 +261,97 @@ fn automatic(adb: &Adb, devices: &[AdbDevice], prefs: &ConnectionPrefs) -> Resul
     if let Ok(target) = usb(devices) {
         return Ok(target);
     }
+    let peers = tailscale_android_peers().unwrap_or_else(|reason| {
+        log::debug!("logName=tailscaleSkipped, reason={reason:?}");
+        Vec::new()
+    });
     let router = wifi_router();
-    if let Some(device) = devices.iter().find(|d| !d.usb && d.is_ready()) {
-        let via = classify(&device.serial, router.as_deref());
-        return Ok(Target { serial: device.serial.clone(), via });
-    }
-    let mut candidates: Vec<(String, Via)> = Vec::new();
-    if let Some(router) = &router {
-        candidates.push((format!("{router}:{ADB_PORT}"), Via::Hotspot));
-    }
-    if let Some(saved) = &prefs.wifi_address {
-        candidates.push((saved.clone(), Via::Wifi));
-    }
-    match tailscale_android_peers() {
-        Ok(peers) => candidates.extend(
-            peers
-                .into_iter()
-                .map(|peer| (format!("{}:{ADB_PORT}", peer.address), Via::Tailscale)),
-        ),
-        Err(reason) => log::debug!("logName=tailscaleSkipped, reason={reason:?}"),
-    }
+    let candidates = wireless_candidates(&peers, router.as_deref(), prefs.wifi_address.as_deref(), devices);
+    let mut relayed = None;
+    let mut last_error = None;
     for (address, via) in candidates {
-        if answers(&address) {
-            if let Ok(target) = reach(adb, devices, &address, via) {
-                return Ok(target);
+        match connect_checked(adb, devices, &address, via) {
+            // Kept in case nothing direct answers: relays work anywhere, but add delay.
+            Ok(target) if target.via == Via::TailscaleRelay => {
+                relayed.get_or_insert(target);
             }
+            Ok(target) => return Ok(target),
+            Err(error) => last_error = Some(error),
         }
     }
-    Err("Couldn't find the phone. Plug it in with a USB cable, or set up a wireless \
-         connection in Settings."
-        .to_owned())
+    relayed.ok_or_else(|| {
+        let tried = last_error.map(|error| format!(" ({error})")).unwrap_or_default();
+        format!(
+            "Couldn't find the phone{tried}. Plug it in with a USB cable, or set up a wireless \
+             connection in Settings."
+        )
+    })
 }
 
-/// Connects adb to `address` (or reuses a live connection) and waits for the
-/// phone to accept this Mac.
-fn reach(adb: &Adb, devices: &[AdbDevice], address: &str, via: Via) -> Result<Target, String> {
-    let target = || Target { serial: address.to_owned(), via };
-    if devices.iter().any(|d| d.serial == address && d.is_ready()) {
-        return Ok(target());
+/// The order Automatic tries wireless routes in. Tailscale comes first: it is
+/// one address on every network, so the link survives the Mac changing
+/// networks, and it goes direct whenever both are on the same one. Then the
+/// phone's hotspot, the saved Wi-Fi address, and any other connection adb has.
+fn wireless_candidates(
+    peers: &[TailscalePeer],
+    router: Option<&str>,
+    saved_wifi: Option<&str>,
+    devices: &[AdbDevice],
+) -> Vec<(String, Via)> {
+    let mut candidates: Vec<(String, Via)> = peers
+        .iter()
+        .map(|peer| (format!("{}:{ADB_PORT}", peer.address), Via::Tailscale))
+        .collect();
+    if let Some(router) = router {
+        candidates.push((format!("{router}:{ADB_PORT}"), Via::Hotspot));
     }
+    if let Some(saved) = saved_wifi {
+        candidates.push((saved.to_owned(), Via::Wifi));
+    }
+    for device in devices.iter().filter(|d| !d.usb && d.is_ready()) {
+        candidates.push((device.serial.clone(), classify(&device.serial, router)));
+    }
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|(address, _)| seen.insert(address.clone()));
+    candidates
+}
+
+/// Connects to `address`, first checking that a connection adb already lists
+/// still works: one left over from another network can look ready for
+/// minutes. Tailscale routes come back labelled with the path they take.
+fn connect_checked(adb: &Adb, devices: &[AdbDevice], address: &str, via: Via) -> Result<Target, String> {
+    let listed = devices.iter().any(|d| d.serial == address && d.is_ready());
+    let target = if listed && adb.responds(address) {
+        Target { serial: address.to_owned(), via }
+    } else {
+        if listed {
+            log::debug!("logName=staleAdbConnection, via={}", via.label());
+            if let Err(error) = adb.disconnect(address) {
+                log::debug!("logName=staleAdbDisconnectFailed, error={error}");
+            }
+        }
+        if !answers(address) {
+            return Err(format!("nothing answered at {address}"));
+        }
+        reach(adb, address, via)?
+    };
+    Ok(with_tailscale_route(target))
+}
+
+fn with_tailscale_route(target: Target) -> Target {
+    if !target.via.is_tailscale() {
+        return target;
+    }
+    let host = target.serial.rsplit_once(':').map_or(target.serial.as_str(), |(host, _)| host);
+    match tailscale_route(host) {
+        Some(via) => Target { via, ..target },
+        None => target,
+    }
+}
+
+/// Connects adb to `address` and waits for the phone to accept this Mac.
+fn reach(adb: &Adb, address: &str, via: Via) -> Result<Target, String> {
+    let target = || Target { serial: address.to_owned(), via };
     match adb.connect(address).map_err(|error| error.to_string())? {
         Ok(()) => {}
         Err(failure) => return Err(failure.explain(address)),
@@ -379,6 +452,38 @@ pub fn parse_wifi_interface(ports: &str) -> Option<String> {
     None
 }
 
+/// The route in `tailscale ping` output, from its last `pong ... via X in Nms`.
+pub fn parse_tailscale_ping(output: &str) -> Option<Via> {
+    let via = output
+        .lines()
+        .filter(|line| line.trim_start().starts_with("pong from"))
+        .filter_map(|line| line.split(" via ").nth(1)?.split(" in ").next())
+        .next_back()?
+        .trim();
+    if via.starts_with("DERP(") {
+        return Some(Via::TailscaleRelay);
+    }
+    let host = endpoint_host(via)?;
+    Some(if is_local(host) { Via::TailscaleLocal } else { Via::Tailscale })
+}
+
+/// The host of `1.2.3.4:41641` or `[2001:db8::1]:41641`.
+fn endpoint_host(endpoint: &str) -> Option<IpAddr> {
+    let host = match endpoint.strip_prefix('[') {
+        Some(rest) => rest.split_once(']')?.0,
+        None => endpoint.rsplit_once(':')?.0,
+    };
+    host.parse().ok()
+}
+
+/// An address on the network the Mac itself is on: a LAN or the phone's hotspot.
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
 pub fn parse_tailscale_status(json: &str) -> Result<Vec<TailscalePeer>, String> {
     let status: serde_json::Value =
         serde_json::from_str(json).map_err(|error| format!("Unreadable Tailscale status: {error}"))?;
@@ -458,7 +563,68 @@ mod tests {
     #[test]
     fn buffers_more_on_slower_links() {
         assert!(Via::Usb.buffer_ms() < Via::Wifi.buffer_ms());
+        assert_eq!(Via::TailscaleLocal.buffer_ms(), Via::Hotspot.buffer_ms());
         assert!(Via::Wifi.buffer_ms() < Via::Tailscale.buffer_ms());
+        assert!(Via::Tailscale.buffer_ms() <= Via::TailscaleRelay.buffer_ms());
+    }
+
+    #[test]
+    fn reads_the_route_tailscale_ping_found() {
+        let relayed = "pong from pixel-9 (100.101.102.103) via DERP(sin) in 187ms\n";
+        assert_eq!(parse_tailscale_ping(relayed), Some(Via::TailscaleRelay));
+
+        let same_network = "pong from pixel-9 (100.101.102.103) via 192.168.1.20:41641 in 12ms\n";
+        assert_eq!(parse_tailscale_ping(same_network), Some(Via::TailscaleLocal));
+        let hotspot = "pong from pixel-9 (100.101.102.103) via 10.20.30.1:41641 in 9ms\n";
+        assert_eq!(parse_tailscale_ping(hotspot), Some(Via::TailscaleLocal));
+
+        let internet = "pong from pixel-9 (100.101.102.103) via 203.0.113.7:41641 in 48ms\n";
+        assert_eq!(parse_tailscale_ping(internet), Some(Via::Tailscale));
+        let ipv6 = "pong from pixel-9 (100.101.102.103) via [2001:db8::7]:41641 in 40ms\n";
+        assert_eq!(parse_tailscale_ping(ipv6), Some(Via::Tailscale));
+        let ipv6_local = "pong from pixel-9 (100.101.102.103) via [fd00::7]:41641 in 8ms\n";
+        assert_eq!(parse_tailscale_ping(ipv6_local), Some(Via::TailscaleLocal));
+    }
+
+    #[test]
+    fn the_last_pong_wins_and_silence_means_unknown() {
+        let upgraded = "pong from pixel-9 (100.101.102.103) via DERP(sin) in 190ms\n\
+                        pong from pixel-9 (100.101.102.103) via DERP(sin) in 170ms\n\
+                        pong from pixel-9 (100.101.102.103) via 10.20.30.1:41641 in 11ms\n";
+        assert_eq!(parse_tailscale_ping(upgraded), Some(Via::TailscaleLocal));
+        assert_eq!(parse_tailscale_ping("ping \"100.101.102.103\" timed out\n"), None);
+        assert_eq!(parse_tailscale_ping(""), None);
+    }
+
+    #[test]
+    fn automatic_tries_tailscale_first_then_hotspot_then_wifi() {
+        let peers = [TailscalePeer { name: "pixel-9".into(), address: "100.101.102.103".into() }];
+        let devices = [
+            AdbDevice { serial: "192.168.1.20:5555".into(), state: "device".into(), model: None, usb: false },
+            AdbDevice { serial: "10.0.0.9:5555".into(), state: "device".into(), model: None, usb: false },
+            AdbDevice { serial: "10.0.0.8:5555".into(), state: "offline".into(), model: None, usb: false },
+            AdbDevice { serial: "R58".into(), state: "device".into(), model: None, usb: true },
+        ];
+        let order = wireless_candidates(&peers, Some("10.20.30.1"), Some("192.168.1.20:5555"), &devices);
+        assert_eq!(
+            order,
+            vec![
+                ("100.101.102.103:5555".to_owned(), Via::Tailscale),
+                ("10.20.30.1:5555".to_owned(), Via::Hotspot),
+                ("192.168.1.20:5555".to_owned(), Via::Wifi),
+                ("10.0.0.9:5555".to_owned(), Via::Wifi),
+            ],
+            "each address once; offline and USB devices left out"
+        );
+    }
+
+    #[test]
+    fn automatic_works_without_tailscale_or_wifi() {
+        assert_eq!(
+            wireless_candidates(&[], Some("10.20.30.1"), None, &[]),
+            vec![("10.20.30.1:5555".to_owned(), Via::Hotspot)]
+        );
+        assert!(wireless_candidates(&[], None, None, &[]).is_empty());
     }
 
     #[test]

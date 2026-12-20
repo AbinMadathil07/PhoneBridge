@@ -19,8 +19,18 @@ calls still go through the phone's own SIM and carrier.
   history.
 - **Puts the call's audio on the Mac**: you hear the caller on the Mac, and the
   Mac's microphone goes into the call. The audio reaches the phone over a USB
-  cable, the same Wi-Fi network, the phone's hotspot, or Tailscale, and starts
-  by itself when a call connects.
+  cable, the same Wi-Fi network, the phone's hotspot, or Tailscale, picks the
+  best of those by itself, and starts when a call connects. If the link drops,
+  say when the Mac changes networks, it reconnects. **Mute** stops the Mac
+  sending your voice.
+- **Shows who's calling**: it copies the phone's contacts over Bluetooth, so
+  calls, notifications and Recents show names, and the **Contacts** tab lets
+  you search and call. **Add to contacts** opens the phone's New Contact
+  screen, filled in, for you to save.
+- **Works without Bluetooth too**: when Bluetooth isn't connected (the phone in
+  another room, say), PhoneBridge still shows who's calling, rings, and can
+  dial, answer and hang up, over the call-audio connection: USB, Wi-Fi, the
+  hotspot or Tailscale.
 - **Stays out of the way**: closing the window keeps PhoneBridge in the menu
   bar, so calls still come through.
 
@@ -38,6 +48,23 @@ voice and plays the Mac's microphone into the call through Android's
 call-redirection audio path (Android 13 and later). adb carries this the same
 way over a cable, Wi-Fi, a hotspot or a VPN. Nothing is installed on the phone.
 
+That path adds the Mac's audio to what the phone's own microphone picks up.
+Android's microphone mute can't take the phone's microphone out, because
+Telecom passes it on to the modem, which then mutes the whole call, the Mac
+included. So on Qualcomm phones the helper asks the audio driver to mute just
+the microphone (its uplink "device mute"), and only while the Mac's audio
+keeps arriving.
+
+When Bluetooth isn't connected, the same helper stands in for it: it reports
+the phone's calls (Android's call states and the other party's number) in the
+terms Bluetooth hands-free uses, and places, answers and ends calls through
+Android's own call manager, all with the permissions adb has.
+
+Contacts come over Bluetooth too, with the Phone Book Access Profile that car
+kits use to show caller names. That profile only reads, so adding a contact
+goes through adb instead: PhoneBridge opens the phone's own New Contact screen
+with the details filled in, and syncs again once you've saved it.
+
 ## What you need
 
 - **A Mac** with Bluetooth and macOS 13 or later. Developed and tested on macOS 26.
@@ -52,9 +79,12 @@ way over a cable, Wi-Fi, a hotspot or a VPN. Nothing is installed on the phone.
 
 ## Install
 
-Pre-built downloads aren't published yet, so [build it from
-source](#building-from-source). Then move `PhoneBridge.app` to Applications and
-open it.
+Download the latest macOS build from the [GitHub Releases
+page](https://github.com/AbinMadathil07/PhoneBridge/releases/latest), open the
+`.dmg`, and drag `PhoneBridge.app` to Applications. The app is currently a beta:
+check the supported-device notes before relying on call audio.
+
+If there is no release yet, [build it from source](#building-from-source).
 
 ## Set up
 
@@ -65,6 +95,9 @@ open it.
    phone as a hands-free device.
 3. If calls don't show up on the Mac, open the Mac's entry in the phone's
    Bluetooth settings and make sure **Calls** (or **Phone calls**) is on.
+4. For callers' names, turn on **Contacts** (or **Contact sharing**) there
+   too. PhoneBridge copies the contacts each time it connects; if the phone
+   asks whether to share them, allow it.
 
 That's enough to control calls; the conversation itself stays on the phone.
 
@@ -84,11 +117,11 @@ That's enough to control calls; the conversation itself stays on the phone.
 
 | Option | Use it when | Good to know |
 |---|---|---|
-| **Automatic** | You want PhoneBridge to choose | Uses the cable when it's plugged in, otherwise the hotspot, a saved Wi-Fi address, then Tailscale. |
+| **Automatic** | You want PhoneBridge to choose | Uses the cable when it's plugged in, otherwise Tailscale, then the phone's hotspot or a saved Wi-Fi address. It checks each connection before using it, prefers a direct route over a relayed one, and reconnects by itself if call audio drops. |
 | **USB cable** | You're at your desk | Most reliable, lowest delay, and it charges the phone. |
 | **Same Wi-Fi network** | The phone and Mac share a network | Press **Set up wireless** once with the cable plugged in, and again whenever the phone restarts. Some routers keep devices apart ("AP" or "client isolation"); use the hotspot or Tailscale there. |
 | **The phone's hotspot** | You have no shared Wi-Fi | Join the phone's hotspot from the Mac's Wi-Fi menu. A Mac on wired internet keeps using it. Set up wireless with the cable after each phone restart. |
-| **Tailscale** | You're anywhere, even on different networks | Install Tailscale on both and sign in to the same account. Set up wireless with the cable after each phone restart. There's a little more delay when Tailscale has to relay. |
+| **Tailscale** | Any network: the same Wi-Fi, the phone's hotspot, or different networks | Install Tailscale on both and sign in to the same account. It goes direct when both are on the same network, keeps the same address everywhere so call audio survives the Mac changing networks, and relays (with a little more delay) only when nothing else gets through. Set up wireless with the cable after each phone restart. |
 | **An address I type** | Anything else that reaches the phone's adb port | For example another VPN's address, with port 5555 unless you changed it. |
 
 **Set up wireless** makes the phone's adb also listen on Wi-Fi (port 5555)
@@ -100,10 +133,39 @@ use this on networks you trust.
 - Dial with the keypad or by typing, and press Enter to call. In **Recents**,
   click a call to put its number on the keypad, or its phone button to call
   straight back.
+- **Contacts** lists the phone's contacts. Type to search by name or number;
+  click one to put its number on the keypad, or its phone button to call.
+  **Settings › Contacts** shows when they last synced and has **Sync now**.
+- To save a number, use the add-person button beside an unknown caller in
+  **Recents**, or beside the search box in **Contacts**. PhoneBridge opens New
+  Contact on the phone with the name and number filled in; tap **Save** there,
+  and the name shows up in PhoneBridge a few seconds later. This uses the
+  call-audio connection, so USB debugging must be on.
 - For an incoming call, the window comes forward and macOS shows a
   notification. Answer or decline from the Mac or the phone.
-- During a call: **Keypad** sends tones, **Hold** holds and resumes, **Mac
-  audio** turns call audio on or off, and **End** hangs up.
+- During a call: **Mute** stops the Mac sending your voice, **Keypad** sends
+  tones, **Hold** holds and resumes, **Mac audio** turns call audio on or off,
+  and **End** hangs up. Mute works while the call's audio is on the Mac, and
+  each call starts unmuted.
+- While the Mac carries a call, PhoneBridge mutes the phone's own microphone,
+  so the caller hears only the Mac. The phone gets its microphone back as soon
+  as the Mac's audio stops: when you turn **Mac audio** off, when the call
+  ends, or when the Mac sleeps or loses the connection. This relies on the
+  audio driver of Qualcomm (Snapdragon) phones; other phones keep their
+  microphone on, so keep the phone away from you. Turn it off with **Mute the
+  phone's own microphone while this Mac carries the call** in **Settings ›
+  Call audio on this Mac**.
+- **Sounds:** PhoneBridge rings on the Mac for incoming calls until you answer,
+  decline or miss them, and plays a soft double beep during a call through the
+  Mac when another call is waiting. Choose the speaker it rings on, play the
+  ringtone or turn it off in **Settings › Sounds**. Missed-call banners play
+  the macOS notification sound; banners and their sound are switched on or off
+  in **System Settings › Notifications › PhoneBridge**.
+- When Bluetooth isn't connected, the phone card says **Bluetooth is off ·
+  calls over …** and calls still work: PhoneBridge keeps the call-audio
+  connection open to follow them. Keypad tones and hold need Bluetooth. Turn
+  this off with **When Bluetooth isn't connected, make and answer calls over
+  this connection** in **Settings › Call audio on this Mac**.
 - **Start** on the main screen connects call audio ahead of time and keeps it
   ready for every call until you press **Stop**. The helper notices calls on
   the phone by itself, so this works even while Bluetooth is disconnected.
@@ -118,9 +180,11 @@ use this on networks you trust.
 | “refused the connection” | Wi-Fi debugging switched off when the phone restarted. Plug in the cable and press **Set up wireless**. |
 | “didn't answer” on Wi-Fi | The router may keep devices apart. Use the phone's hotspot or Tailscale. |
 | “hasn't allowed this Mac” | Unlock the phone and accept the USB debugging prompt. |
-| The caller can't hear you | The phone may not accept audio into calls. **Check phone** tells you. |
+| The caller can't hear you | The phone may not accept audio into calls. **Check phone** tells you. If it happens only while the phone's own microphone is muted, turn off **Mute the phone's own microphone…** and open an issue with your phone model. |
 | You can't hear the caller | Check the speaker setting, and that the call screen says “Talking through this Mac”. |
-| The caller hears you twice | The phone's own mic picks you up too. Keep the phone away, or try **Mute the phone's own microphone** (experimental). |
+| The caller hears you twice, or hears you while you're muted | The phone's own mic is picking you up. Turn on **Mute the phone's own microphone…**; if your phone doesn't support that, keep it away from you. |
+| Calls show numbers, not names | In the phone's Bluetooth settings for this Mac, turn on contact sharing, then press **Sync now** in **Settings › Contacts**. |
+| “couldn't open New Contact” | Unlock the phone and try again. Adding contacts also needs the call-audio connection (USB debugging). |
 | Bluetooth won't connect | Turn Bluetooth off and on, on both devices. If that doesn't help, remove the phone and pair again. |
 
 The **Log** tab shows what the phone reports over Bluetooth and every call-audio
@@ -130,9 +194,11 @@ step, which helps with anything not listed here.
 
 - No accounts and no servers: everything stays on your Mac and phone. If you
   use Tailscale, it carries traffic between your own devices.
-- Call history and settings are in `~/Library/Application Support/dev.abin.phonebridge/`,
-  and logs are in `~/Library/Logs/dev.abin.phonebridge/`. The log files leave
-  out phone numbers and addresses.
+- Call history, settings and the copy of your contacts are in
+  `~/Library/Application Support/dev.abin.phonebridge/`, and logs are in
+  `~/Library/Logs/dev.abin.phonebridge/`. The log files leave out names, phone
+  numbers and addresses. Turning off **Show names from the phone's contacts**
+  deletes the copy.
 - PhoneBridge doesn't record calls. On the phone it leaves only its helper file,
   which you can delete with `adb shell rm /data/local/tmp/phonebridge-helper.jar`.
 
@@ -145,9 +211,10 @@ You need Xcode Command Line Tools (`xcode-select --install`), Rust (via
 git clone https://github.com/AbinMadathil07/PhoneBridge.git
 cd PhoneBridge
 npm install                  # the Tauri CLI
-npm run build                # creates target/release/bundle/macos/PhoneBridge.app
+npm run build                # creates an app and DMG under target/release/bundle/
 cargo test --workspace
 cargo clippy --workspace --all-targets
+scripts/test-android-helper.sh   # the phone helper's plain-Java tests, on the Mac's JDK
 ```
 
 During development, `cargo run -p phonebridge` starts the app straight from the
@@ -171,27 +238,44 @@ cargo run -p hfp --example probe -- --audio --listen 60
 
 # Call audio: connect the chosen way and report each step (audio flows during a call).
 cargo run -p callaudio --example session -- automatic 30
+
+# Contacts over Bluetooth: download them and print how many arrived (no names).
+cargo run -p phonebook --example pull
 ```
 
 ### Project layout
 
 | Path | What's there |
 |---|---|
-| `app/` | The Tauri app: the Bluetooth link and call state (`service.rs`), call audio (`audio.rs`), window commands, menu bar, settings and history |
+| `app/` | The Tauri app: the Bluetooth link and call state (`service.rs`), call audio (`audio.rs`), contacts (`contacts.rs`, `phone_contacts.rs`), window commands, menu bar, settings and history |
 | `ui/` | The window (HTML, CSS, JavaScript) |
 | `crates/hfp/` | Bluetooth Hands-Free Profile, hands-free role, for macOS (IOBluetooth through objc2) |
+| `crates/phonebook/` | Bluetooth Phone Book Access Profile: downloads the phone's contacts and matches numbers to names |
 | `crates/callaudio/` | adb, finding the phone, call-audio sessions, resampling and buffering |
 | `android/helper/` | The phone-side helper, run with `app_process` |
 | `scripts/` | Icon and helper build scripts |
 
 ### Shipping your own builds
 
-- Builds are ad-hoc signed. For public downloads, sign them with a Developer ID
-  and notarize them; Tauri reads `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
-  `APPLE_PASSWORD` and `APPLE_TEAM_ID`.
+- `npm run build` creates both `PhoneBridge.app` and a `.dmg`.
+- The GitHub Actions workflow at `.github/workflows/release.yml` runs tests,
+  builds the bundles, creates SHA-256 checksums, and attaches them to a GitHub
+  Release when you push a `vX.Y.Z` tag.
+- Public downloads should be Developer ID signed and notarized. The workflow
+  reads `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, and
+  `APPLE_TEAM_ID` from repository secrets when they are configured. Do not
+  publish an unsigned build as a normal release.
 - If you distribute a fork, change `identifier` in `app/tauri.conf.json`.
 - adb isn't bundled. PhoneBridge looks for it in Homebrew, the Android SDK and
   your `PATH`, or wherever `PHONEBRIDGE_ADB` points.
+
+### Website and support
+
+The static landing page is in [`docs/index.html`](docs/index.html). It can be
+served with GitHub Pages from the `docs/` folder and links users to downloads,
+setup instructions, troubleshooting, issues, and discussions. Support guidance
+is in [`SUPPORT.md`](SUPPORT.md); security reports should follow
+[`SECURITY.md`](SECURITY.md).
 
 ## Known limits
 
@@ -201,11 +285,14 @@ cargo run -p callaudio --example session -- automatic 30
 - No echo cancellation yet, so use a headset.
 - The audio link is 16 kHz, about the quality of a normal phone call.
 - Wireless adb switches off whenever the phone restarts.
-- Callers appear as numbers; names aren't shown yet.
+- Bluetooth only reads contacts, so adding one needs the call-audio (adb)
+  connection, and you finish it on the phone.
+- Without Bluetooth, keypad tones, hold and swapping calls aren't available;
+  use the phone's screen for those.
 
 ## Roadmap
 
-- Caller names and the phone's call log over Bluetooth (PBAP)
+- The phone's call log over Bluetooth (PBAP)
 - Reading and sending SMS over Bluetooth (MAP)
 - Echo cancellation, so the Mac's built-in speakers work well
 - An Android companion app for notifications, clipboard and files

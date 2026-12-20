@@ -9,6 +9,7 @@ package dev.abin.phonebridge;
  * app_process / dev.abin.phonebridge.Main serve SOCKET PREBUFFER_MS [mute-mic]
  * app_process / dev.abin.phonebridge.Main info
  * app_process / dev.abin.phonebridge.Main tone [seconds]
+ * app_process / dev.abin.phonebridge.Main calls [seconds]
  * </pre>
  */
 public final class Main {
@@ -45,8 +46,11 @@ public final class Main {
             case "tone":
                 Diagnostics.tone(args.length > 1 ? Integer.parseInt(args[1]) : 8);
                 break;
+            case "calls":
+                Diagnostics.calls(args.length > 1 ? Integer.parseInt(args[1]) : 5);
+                break;
             default:
-                throw new IllegalArgumentException("usage: serve | info | tone");
+                throw new IllegalArgumentException("usage: serve | info | tone | calls");
         }
     }
 }

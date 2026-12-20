@@ -9,7 +9,10 @@
 mod audio;
 mod calls;
 mod commands;
+mod contacts;
 mod main_thread;
+mod phone_contacts;
+mod remote;
 mod service;
 mod state;
 mod store;
@@ -24,6 +27,11 @@ use tauri::{Manager, RunEvent, WindowEvent};
 const START_FALLBACK: Duration = Duration::from_secs(5);
 
 fn main() {
+    if let [_, flag, address] = std::env::args().collect::<Vec<_>>().as_slice() {
+        if flag == contacts::PULL_ARGUMENT {
+            std::process::exit(contacts::run_pull_helper(address));
+        }
+    }
     let built = tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -35,6 +43,10 @@ fn main() {
             commands::get_state,
             commands::get_history,
             commands::clear_history,
+            commands::get_contacts,
+            commands::sync_contacts,
+            commands::set_contacts_enabled,
+            commands::add_contact,
             commands::get_log,
             commands::refresh_phones,
             commands::select_phone,
@@ -57,6 +69,8 @@ fn main() {
             commands::save_audio_settings,
             commands::start_call_audio,
             commands::stop_call_audio,
+            commands::set_microphone_muted,
+            commands::preview_ringtone,
             commands::set_up_wireless,
             commands::check_phone,
             commands::restart_adb,

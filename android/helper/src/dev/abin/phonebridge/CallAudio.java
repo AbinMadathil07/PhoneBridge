@@ -2,7 +2,6 @@ package dev.abin.phonebridge;
 
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
-import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
@@ -68,13 +67,5 @@ final class CallAudio {
             throw new IllegalStateException("audio can't be played into calls on this phone");
         }
         return track;
-    }
-
-    /** Mutes or unmutes the phone's own microphone; returns the previous state. */
-    static boolean setPhoneMicMuted(boolean muted) throws Exception {
-        AudioManager audioManager = ShellRuntime.install().getSystemService(AudioManager.class);
-        boolean previous = audioManager.isMicrophoneMute();
-        audioManager.setMicrophoneMute(muted);
-        return previous;
     }
 }

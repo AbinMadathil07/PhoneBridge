@@ -13,6 +13,8 @@ use serde::Serialize;
 const QUICK: Duration = Duration::from_secs(8);
 const CONNECT: Duration = Duration::from_secs(12);
 const TRANSFER: Duration = Duration::from_secs(30);
+/// A live connection answers a trivial command well within this.
+const ALIVE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 pub struct Adb {
@@ -114,6 +116,17 @@ impl Adb {
 
     pub fn shell(&self, serial: &str, command: &str) -> Result<String, AdbError> {
         self.run("run a command on the phone", &["-s", serial, "shell", command], QUICK)
+    }
+
+    /// Whether the phone answers over this connection right now. One left
+    /// over from another network can stay listed as ready for minutes.
+    pub fn responds(&self, serial: &str) -> bool {
+        self.run("check the connection", &["-s", serial, "shell", "echo", "ok"], ALIVE)
+            .is_ok_and(|out| out.trim() == "ok")
+    }
+
+    pub fn disconnect(&self, serial: &str) -> Result<(), AdbError> {
+        self.run("drop a connection", &["disconnect", serial], QUICK).map(drop)
     }
 
     pub fn push(&self, serial: &str, local: &Path, remote: &str) -> Result<(), AdbError> {
@@ -292,6 +305,12 @@ pub fn parse_connect(output: &str) -> Result<(), ConnectFailure> {
 }
 
 /// Addresses of `_adb-tls-connect._tcp` services from `adb mdns services`.
+/// Quotes `text` as one word for the phone's shell, which runs every
+/// `adb shell` command line: nothing inside can end the word or run code.
+pub fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 pub fn parse_mdns(output: &str) -> Vec<String> {
     output
         .lines()
@@ -304,6 +323,44 @@ pub fn parse_mdns(output: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An `adb` that prints `answer` for every command, or hangs when it's empty.
+    fn fake_adb(label: &str, answer: &str) -> (Adb, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("phonebridge-adb-{label}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("adb");
+        let body = if answer.is_empty() { "sleep 10".to_owned() } else { format!("echo '{answer}'") };
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (Adb { path }, dir)
+    }
+
+    #[test]
+    fn tells_live_connections_from_dead_ones() {
+        let (live, dir) = fake_adb("live", "ok");
+        assert!(live.responds("100.101.102.103:5555"));
+        assert!(live.disconnect("100.101.102.103:5555").is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (stale, dir) = fake_adb("stale", "");
+        let started = Instant::now();
+        assert!(!stale.responds("192.168.1.20:5555"));
+        assert!(started.elapsed() < Duration::from_secs(6), "gives up quickly");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (confused, dir) = fake_adb("confused", "error: device offline");
+        assert!(!confused.responds("192.168.1.20:5555"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn quotes_shell_words() {
+        assert_eq!(shell_quote("Asha Kumar"), "'Asha Kumar'");
+        assert_eq!(shell_quote("D'Souza"), r"'D'\''Souza'");
+        assert_eq!(shell_quote("x; rm -rf / $(id) `id`"), "'x; rm -rf / $(id) `id`'");
+        assert_eq!(shell_quote(""), "''");
+    }
 
     #[test]
     fn parses_device_list() {

@@ -22,6 +22,17 @@ final class Diagnostics {
         System.out.println("interceptable=" + pstnInterceptable());
     }
 
+    /** Prints the call reports the Mac would get, for a while; calls made meanwhile show up. */
+    static void calls(int seconds) throws Exception {
+        PhoneCalls calls = new PhoneCalls(text -> System.out.println("calls " + text));
+        calls.start();
+        try {
+            Thread.sleep(seconds * 1000L);
+        } finally {
+            calls.stop();
+        }
+    }
+
     /** Beeps into the active call, so the other person can confirm they hear the Mac. */
     static void tone(int seconds) throws Exception {
         AudioTrack track = CallAudio.openUplink(Protocol.SAMPLE_RATE * 2);

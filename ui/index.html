@@ -20,6 +20,9 @@
     <symbol id="i-incoming" viewBox="0 0 24 24"><path d="M20 5.41L18.59 4 7 15.59V9H5v10h10v-2H8.41z"/></symbol>
     <symbol id="i-outgoing" viewBox="0 0 24 24"><path d="M9 5v2h6.59L4 18.59 5.41 20 17 8.41V15h2V5z"/></symbol>
     <symbol id="i-missed" viewBox="0 0 24 24"><path d="M19.59 7L12 14.59 6.41 9H11V7H3v8h2v-4.59l7 7 9-9z"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></symbol>
+    <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/></symbol>
+    <symbol id="i-person-add" viewBox="0 0 24 24"><path d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm-9-2V7H4v3H1v2h3v3h2v-3h3v-2H6zm9 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></symbol>
     <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M20 18c1.1 0 1.99-.9 1.99-2L22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z"/></symbol>
   </svg>
 
@@ -61,6 +64,7 @@
 
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="keypad" class="active">Keypad</button>
+    <button role="tab" data-tab="contacts">Contacts</button>
     <button role="tab" data-tab="recents">Recents</button>
     <button role="tab" data-tab="log">Log</button>
   </nav>
@@ -80,6 +84,20 @@
           <svg><use href="#i-call" /></svg>
         </button>
         <span></span>
+      </div>
+    </section>
+
+    <section id="tab-contacts" class="tab-panel">
+      <div class="search-row">
+        <input id="contact-search" class="search" type="search" placeholder="Search contacts" aria-label="Search contacts" autocomplete="off" spellcheck="false" maxlength="60" />
+        <button id="new-contact" class="icon-button" title="New contact on the phone" aria-label="New contact">
+          <svg><use href="#i-person-add" /></svg>
+        </button>
+      </div>
+      <ul id="contacts" class="history contacts"></ul>
+      <div id="contacts-empty" class="empty hidden">
+        <p id="contacts-empty-text"></p>
+        <button id="contacts-sync" class="small-pill hidden">Sync contacts</button>
       </div>
     </section>
 
@@ -129,9 +147,10 @@
 
     <div class="call-bottom">
       <div id="call-tools" class="call-tools">
+        <button id="tool-mute" class="tool"><svg><use id="tool-mute-icon" href="#i-mic" /></svg><span id="tool-mute-label">Mute</span></button>
         <button id="tool-keypad" class="tool"><svg><use href="#i-dialpad" /></svg><span>Keypad</span></button>
         <button id="tool-hold" class="tool"><svg><use href="#i-pause" /></svg><span id="tool-hold-label">Hold</span></button>
-        <button id="tool-mac-audio" class="tool"><svg><use href="#i-laptop" /></svg><span id="tool-mac-audio-label">Mac audio</span></button>
+        <button id="tool-mac-audio" class="tool"><svg><use href="#i-laptop" /></svg><span>Mac audio</span></button>
       </div>
       <div id="incoming-buttons" class="call-buttons">
         <div class="labelled"><button id="decline-button" class="round-button decline" aria-label="Decline"><svg><use href="#i-call-end" /></svg></button><span>Decline</span></div>
@@ -154,6 +173,24 @@
       <button type="button" id="refresh-phones" class="link-button">Refresh list</button>
       <label class="check"><input type="checkbox" id="auto-connect" /> Connect automatically</label>
       <p class="fine">Pair the phone first in System Settings › Bluetooth. PhoneBridge connects to it as a hands-free device, like a car kit; calls still use the phone's SIM.</p>
+
+      <h2 class="section">Contacts</h2>
+      <label class="check"><input type="checkbox" id="use-contacts" /> Show names from the phone's contacts</label>
+      <p class="fine" id="contacts-status"></p>
+      <div class="button-row">
+        <button type="button" id="sync-contacts" class="small-pill">Sync now</button>
+      </div>
+      <p class="fine">Copied over Bluetooth and kept only on this Mac; turning this off deletes the copy. If the phone asks whether to share contacts, allow it.</p>
+
+      <h2 class="section">Sounds</h2>
+      <label class="check"><input type="checkbox" id="ringtone" /> Ring on this Mac for incoming calls</label>
+      <div id="ringtone-fields">
+        <label class="field"><span>Ring on</span><select id="ringer-device"></select></label>
+        <div class="button-row">
+          <button type="button" id="preview-ringtone" class="small-pill">Play ringtone</button>
+        </div>
+      </div>
+      <p class="fine">During a call through this Mac, a soft double beep means another call is waiting. Banners and their sound are set in System Settings › Notifications › PhoneBridge.</p>
 
       <h2 class="section">Call audio on this Mac</h2>
       <label class="check"><input type="checkbox" id="call-audio" /> Talk through this Mac's microphone and speakers</label>
@@ -182,10 +219,25 @@
         <p class="fine result hidden" id="audio-result"></p>
         <label class="field"><span>Microphone</span><select id="microphone"></select></label>
         <label class="field"><span>Speaker or headset</span><select id="speaker"></select></label>
-        <label class="check"><input type="checkbox" id="mute-phone-mic" /> Mute the phone's own microphone during calls</label>
+        <label class="check"><input type="checkbox" id="mute-phone-mic" /> Mute the phone's own microphone while this Mac carries the call</label>
+        <label class="check"><input type="checkbox" id="remote-calls" /> When Bluetooth isn't connected, make and answer calls over this connection</label>
         <p class="fine" id="adb-status"></p>
       </div>
       <div class="dialog-buttons"><button value="close" class="pill-button">Done</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="add-contact">
+    <form id="add-contact-form">
+      <h2>Add to contacts</h2>
+      <label class="field"><span>Name</span><input id="new-contact-name" type="text" autocomplete="off" spellcheck="false" maxlength="100" /></label>
+      <label class="field"><span>Phone number</span><input id="new-contact-number" type="text" inputmode="tel" autocomplete="off" spellcheck="false" maxlength="40" required /></label>
+      <p class="fine">Opens New Contact on your phone with these filled in, for you to save there. Uses the call-audio connection, so USB debugging must be on.</p>
+      <p class="fine result hidden" id="add-contact-result"></p>
+      <div class="dialog-buttons">
+        <button type="button" id="add-contact-close" class="ghost-button">Close</button>
+        <button type="submit" id="add-contact-open" class="pill-button">Open on phone</button>
+      </div>
     </form>
   </dialog>
 

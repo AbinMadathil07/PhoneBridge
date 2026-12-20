@@ -8,6 +8,7 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SOURCES="$ROOT/android/helper/src"
+STUBS="$ROOT/android/helper/stubs"
 OUT="$ROOT/android/helper/build"
 # Kept next to the sources (and in git) so the Mac app builds without a JDK.
 JAR="$ROOT/android/helper/phonebridge-helper.jar"
@@ -56,9 +57,11 @@ JAVA_HOME=$(find_java_home)
 [ -n "$JAVA_HOME" ] || fail "no JDK found. Install one (e.g. brew install openjdk@17) or set JAVA_HOME."
 export JAVA_HOME
 
-rm -rf "$OUT/classes"
-mkdir -p "$OUT/classes"
-"$JAVA_HOME/bin/javac" -nowarn --release 11 -cp "$ANDROID_JAR" -d "$OUT/classes" "$SOURCES"/dev/abin/phonebridge/*.java
-"$D8" --min-api "$MIN_API" --lib "$ANDROID_JAR" --output "$JAR" "$OUT"/classes/dev/abin/phonebridge/*.class
-rm -rf "$OUT/classes"
+rm -rf "$OUT/classes" "$OUT/stubs"
+mkdir -p "$OUT/classes" "$OUT/stubs"
+# Stand-ins for system APIs the public SDK leaves out: compiled against, never packaged.
+"$JAVA_HOME/bin/javac" -nowarn --release 11 -cp "$ANDROID_JAR" -d "$OUT/stubs" $(find "$STUBS" -name '*.java')
+"$JAVA_HOME/bin/javac" -nowarn --release 11 -cp "$ANDROID_JAR:$OUT/stubs" -d "$OUT/classes" "$SOURCES"/dev/abin/phonebridge/*.java
+"$D8" --min-api "$MIN_API" --lib "$ANDROID_JAR" --classpath "$OUT/stubs" --output "$JAR" "$OUT"/classes/dev/abin/phonebridge/*.class
+rm -rf "$OUT/classes" "$OUT/stubs"
 echo "Built $JAR (Android $PLATFORM, build-tools $BUILD_TOOLS)"

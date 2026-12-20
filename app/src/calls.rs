@@ -52,6 +52,8 @@ impl Call {
 #[serde(rename_all = "camelCase")]
 pub struct WaitingCall {
     pub number: Option<String>,
+    /// Filled in from the phone's contacts when the window is told about it.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +157,7 @@ impl CallTracker {
                 if self.call.as_ref().is_some_and(|c| c.phase == CallPhase::Active) {
                     self.waiting = Some(WaitingCall {
                         number: Some(number.clone()).filter(|n| !n.is_empty()),
+                        name: None,
                     });
                 }
             }
@@ -183,7 +186,7 @@ impl CallTracker {
         match self.setup {
             CallSetup::Incoming => match &self.call {
                 Some(call) if call.phase == CallPhase::Active => {
-                    self.waiting.get_or_insert(WaitingCall { number: None });
+                    self.waiting.get_or_insert(WaitingCall { number: None, name: None });
                 }
                 Some(_) => {}
                 None => {

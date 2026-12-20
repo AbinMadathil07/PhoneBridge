@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hfp", "crates/callaudio", "app"]
+members = ["crates/hfp", "crates/callaudio", "crates/phonebook", "app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
     "NSArray",
+    "NSData",
     "NSDate",
     "NSDictionary",
     "NSEnumerator",
@@ -32,7 +33,9 @@ objc2-io-bluetooth = { version = "=0.3.2", default-features = false, features = 
     "IOBluetoothHandsFree",
     "IOBluetoothHandsFreeDevice",
     "IOBluetoothObject",
+    "IOBluetoothRFCOMMChannel",
     "IOBluetoothSDPServiceRecord",
+    "IOBluetoothSDPUUID",
 ] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"

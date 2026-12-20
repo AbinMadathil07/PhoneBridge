@@ -12,6 +12,7 @@ const KEYS = [
 const DIAL_KEY = /^[0-9*#+]$/;
 const DTMF_KEY = /^[0-9*#]$/;
 const NUMBER_JUNK = /[^0-9+*#\s().-]/g;
+const NUMBER_QUERY = /^[0-9\s()+.-]+$/;
 const LONG_PRESS_MS = 450;
 const MAX_LOG_LINES = 400;
 const CONNECTION_LABELS = {
@@ -23,14 +24,14 @@ const CONNECTION_LABELS = {
 };
 const CONNECTION_HELP = {
   automatic:
-    "Uses the USB cable when it's plugged in, otherwise the phone's hotspot, your Wi-Fi (after set-up) or Tailscale.",
+    "Uses the USB cable when it's plugged in, otherwise Tailscale, which works on any network including the phone's hotspot, then the hotspot or your Wi-Fi. It checks each connection first and reconnects by itself if call audio drops.",
   usb: "Plug the phone in and allow USB debugging. Most reliable, and it keeps the phone charged.",
   wifi:
     "Phone and Mac on the same network. Plug in the cable once and press Set up wireless (again after the phone restarts). Some routers keep devices apart; use the hotspot or Tailscale then.",
   hotspot:
     "Turn on the phone's hotspot and join it from the Mac's Wi-Fi menu. After the phone restarts, press Set up wireless once with the cable.",
   tailscale:
-    "Install Tailscale on the phone and the Mac, signed in to the same account. After the phone restarts, press Set up wireless once with the cable.",
+    "Install Tailscale on the phone and the Mac, signed in to the same account. Works on any network, including the phone's hotspot, and goes direct when both are on the same one. After the phone restarts, press Set up wireless once with the cable.",
   address: "Any address that reaches the phone's adb port (5555 unless you changed it).",
 };
 const LINK_TEXT = {
@@ -57,6 +58,9 @@ window.addEventListener("unhandledrejection", (event) => {
 
 let state = null;
 let history = [];
+/** One row per contact number: { name, number, label, key, digits }. */
+let contactRows = [];
+let contactQuery = "";
 let activeTab = "keypad";
 let dtmfOpen = false;
 let dtmfSent = "";
@@ -93,6 +97,20 @@ function sendDtmf(key) {
 async function loadHistory() {
   history = (await run("get_history")) ?? [];
   renderHistory();
+}
+
+async function loadContacts() {
+  const contacts = (await run("get_contacts")) ?? [];
+  contactRows = contacts.flatMap((contact) =>
+    contact.numbers.map((entry) => ({
+      name: contact.name,
+      number: entry.number,
+      label: entry.label,
+      key: searchable(contact.name),
+      digits: entry.number.replace(/\D/g, ""),
+    })),
+  );
+  renderContacts();
 }
 
 // ---------- small helpers ----------
@@ -137,7 +155,7 @@ function formatDuration(ms) {
   return hours ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
 }
 
-/** Groups Indian mobile numbers as +91 98765 43210; leaves anything else alone. */
+/** Groups Indian mobile numbers as +91 98765 43210; leaves anything else as written. */
 function formatNumber(raw) {
   if (!raw) return "";
   const compact = raw.replace(/[\s().-]/g, "");
@@ -145,7 +163,7 @@ function formatNumber(raw) {
   if (indian) return `+91 ${indian[1]} ${indian[2]}`;
   const local = compact.match(/^(\d{5})(\d{5})$/);
   if (local) return `${local[1]} ${local[2]}`;
-  return compact;
+  return raw.trim();
 }
 
 function formatWhen(ms) {
@@ -165,8 +183,20 @@ function initials(name) {
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
-    .map((word) => word[0].toUpperCase())
+    .map((word) => Array.from(word)[0].toUpperCase())
     .join("");
+}
+
+/** Lower case without accents, so "jose" finds "José". */
+function searchable(text) {
+  return text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+}
+
+/** "today at 18:42", "yesterday" or "on 13 Oct". */
+function syncedWhen(ms) {
+  const when = formatWhen(ms);
+  if (new Date(ms).toDateString() === new Date().toDateString()) return `today at ${when}`;
+  return when === "Yesterday" ? "yesterday" : `on ${when}`;
 }
 
 // ---------- keypad ----------
@@ -227,6 +257,8 @@ function render() {
   renderAudioLine();
   renderCall();
   renderNotice();
+  renderContactsEmpty();
+  renderContactsSettings();
 }
 
 function phoneDetail(s) {
@@ -238,6 +270,7 @@ function phoneDetail(s) {
     case "noPhone":
       return "Pair it in System Settings › Bluetooth";
     default: {
+      if (s.remoteCalls) return `Bluetooth is off · calls over ${s.remoteCalls}`;
       if (!s.retryAtMs) return "Not connected";
       const seconds = Math.max(0, Math.ceil((s.retryAtMs - Date.now()) / 1000));
       return `Not connected · retrying in ${seconds}s`;
@@ -271,13 +304,18 @@ function renderPhone() {
     $("phone-status").title = `Signal ${indicators.signal}/5 · battery about ${indicators.battery * 20}%`;
   }
 
-  const connected = s.link === "connected";
-  $("call-button").disabled = !connected;
-  $("redial").disabled = !connected;
-  $("test-audio").disabled = !connected;
+  const callable = canCall();
+  $("call-button").disabled = !callable;
+  $("redial").disabled = !callable;
+  $("test-audio").disabled = s.link !== "connected";
   document.querySelectorAll(".history .call-back").forEach((button) => {
-    button.disabled = !connected;
+    button.disabled = !callable;
   });
+}
+
+/** Calls go over Bluetooth, or over call audio's connection while Bluetooth is off. */
+function canCall() {
+  return state?.link === "connected" || Boolean(state?.remoteCalls);
 }
 
 function renderNotice() {
@@ -353,9 +391,14 @@ function renderCall() {
   $("incoming-buttons").classList.toggle("hidden", !ringing);
   $("active-buttons").classList.toggle("hidden", ringing);
   $("call-tools").classList.toggle("hidden", ringing);
-  $("tool-keypad").disabled = !active;
+  // Keypad tones and hold go over Bluetooth only.
+  const bluetooth = state.link === "connected";
+  const needsBluetooth = bluetooth ? "" : "Needs Bluetooth; use the phone's screen for this";
+  $("tool-keypad").disabled = !active || !bluetooth;
+  $("tool-keypad").title = needsBluetooth;
   $("tool-keypad").classList.toggle("on", dtmfOpen);
-  $("tool-hold").disabled = !active;
+  $("tool-hold").disabled = !active || !bluetooth;
+  $("tool-hold").title = needsBluetooth;
   $("tool-hold").classList.toggle("on", call.onHold);
   $("tool-hold-label").textContent = call.onHold ? "Resume" : "Hold";
   const showDtmf = dtmfOpen && active;
@@ -366,17 +409,30 @@ function renderCall() {
   const waiting = state.waiting;
   $("waiting").classList.toggle("hidden", !waiting);
   if (waiting) {
-    $("waiting-number").textContent = waiting.number ? formatNumber(waiting.number) : "Unknown number";
+    $("waiting-number").textContent =
+      waiting.name || (waiting.number ? formatNumber(waiting.number) : "Unknown number");
   }
 
   const macAudio = $("tool-mac-audio");
   const running = audioRunning();
   macAudio.disabled = !state.callAudio.enabled;
   macAudio.classList.toggle("on", running);
-  $("tool-mac-audio-label").textContent = running ? "Mac audio on" : "Mac audio";
+  macAudio.setAttribute("aria-pressed", String(running));
+
+  const audioLive = state.callAudio.state.kind === "live";
+  const muted = audioLive && state.callAudio.micMuted;
+  const mute = $("tool-mute");
+  mute.disabled = !audioLive;
+  mute.title = audioLive ? "" : "Mute works while the call's audio is on this Mac";
+  mute.classList.toggle("on", muted);
+  mute.setAttribute("aria-pressed", String(muted));
+  $("tool-mute-icon").setAttribute("href", muted ? "#i-mic-off" : "#i-mic");
+  $("tool-mute-label").textContent = muted ? "Muted" : "Mute";
+
   const summary = audioSummary();
   const warning = state.callAudio.warning;
-  $("call-hint").textContent = warning ? `${summary.text} ${warning}` : summary.text;
+  const hint = muted ? "Muted: the caller can't hear you." : summary.text;
+  $("call-hint").textContent = warning ? `${hint} ${warning}` : hint;
 }
 
 function audioRunning() {
@@ -413,7 +469,7 @@ function historyItem(record) {
   const back = el("button", "icon-button call-back");
   back.title = "Call back";
   back.append(icon("i-call"));
-  back.disabled = !record.number || state?.link !== "connected";
+  back.disabled = !record.number || !canCall();
   back.addEventListener("click", (event) => {
     event.stopPropagation();
     dial(record.number);
@@ -424,14 +480,133 @@ function historyItem(record) {
     $("number").value = record.number;
     switchTab("keypad");
   });
-  item.append(direction, who, el("span", "when", formatWhen(record.startedAtMs)), back);
+  item.append(direction, who, el("span", "when", formatWhen(record.startedAtMs)));
+  if (record.number && !record.name) {
+    const add = el("button", "icon-button add-contact");
+    add.title = "Add to contacts";
+    add.append(icon("i-person-add"));
+    add.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openAddContact(record.number);
+    });
+    item.append(add);
+  }
+  item.append(back);
   return item;
+}
+
+function openAddContact(number = "") {
+  $("new-contact-name").value = "";
+  $("new-contact-number").value = number;
+  $("add-contact-result").classList.add("hidden");
+  $("add-contact").showModal();
+  (number ? $("new-contact-name") : $("new-contact-number")).focus();
+}
+
+async function submitAddContact(event) {
+  event.preventDefault();
+  const button = $("add-contact-open");
+  const result = $("add-contact-result");
+  button.disabled = true;
+  result.classList.remove("hidden", "problem");
+  result.textContent = "Opening New Contact on your phone…";
+  try {
+    result.textContent = await invoke("add_contact", {
+      contact: { name: $("new-contact-name").value, number: $("new-contact-number").value },
+    });
+  } catch (error) {
+    console.error("add_contact failed", error);
+    result.textContent = String(error);
+    result.classList.add("problem");
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function renderHistory() {
   $("history").replaceChildren(...history.map(historyItem));
   $("history-empty").classList.toggle("hidden", history.length > 0);
   $("clear-history").disabled = history.length === 0;
+}
+
+/** A number-looking query searches numbers; anything else, every word of the name. */
+function matchingContacts() {
+  const query = contactQuery.trim();
+  if (!query) return contactRows;
+  if (NUMBER_QUERY.test(query)) {
+    const digits = query.replace(/\D/g, "");
+    return digits ? contactRows.filter((row) => row.digits.includes(digits)) : contactRows;
+  }
+  const words = searchable(query).split(/\s+/);
+  return contactRows.filter((row) => words.every((word) => row.key.includes(word)));
+}
+
+function contactItem(row) {
+  const item = el("li");
+  const number = formatNumber(row.number);
+  const who = el("div", "who");
+  who.append(el("div", "label", row.name), el("div", "meta", row.label ? `${row.label} · ${number}` : number));
+
+  const call = el("button", "icon-button call-back");
+  call.title = `Call ${row.name}`;
+  call.append(icon("i-call"));
+  call.disabled = !canCall();
+  call.addEventListener("click", (event) => {
+    event.stopPropagation();
+    dial(row.number);
+  });
+
+  item.addEventListener("click", () => {
+    $("number").value = row.number;
+    switchTab("keypad");
+  });
+  item.append(el("span", "initials", initials(row.name)), who, call);
+  return item;
+}
+
+function renderContacts() {
+  const rows = matchingContacts();
+  $("contacts").replaceChildren(...rows.map(contactItem));
+  renderContactsEmpty(rows.length);
+}
+
+function renderContactsEmpty(shown = matchingContacts().length) {
+  const view = state?.contacts;
+  const text = contactsEmptyText(view, shown);
+  $("contacts-empty").classList.toggle("hidden", !text);
+  $("contacts-empty-text").textContent = text ?? "";
+  const canSync = Boolean(view?.enabled && !view.syncing && state.link === "connected" && !contactRows.length);
+  $("contacts-sync").classList.toggle("hidden", !canSync);
+  $("contact-search").classList.toggle("hidden", !contactRows.length);
+}
+
+function contactsEmptyText(view, shown) {
+  if (contactRows.length) return shown ? null : `No contacts match “${contactQuery.trim()}”.`;
+  if (!view) return null;
+  if (!view.enabled) return "Contacts are off. Turn them on in Settings to see who's calling.";
+  if (view.syncing) return "Getting contacts from the phone…";
+  if (view.problem) return view.problem;
+  if (state.link !== "connected") return "Connect to the phone to get its contacts.";
+  return view.syncedAtMs ? "The phone didn't share any contacts." : "Contacts sync when the phone connects.";
+}
+
+function renderContactsSettings() {
+  const view = state?.contacts;
+  if (!view) return;
+  $("use-contacts").checked = view.enabled;
+  $("sync-contacts").disabled = !view.enabled || view.syncing || state.link !== "connected";
+  const status = $("contacts-status");
+  status.textContent = contactsStatusText(view);
+  status.classList.toggle("warn", Boolean(view.enabled && view.problem && !view.syncing));
+}
+
+function contactsStatusText(view) {
+  if (!view.enabled) return "Off: calls show numbers only.";
+  if (view.syncing) return "Getting contacts from the phone…";
+  if (view.problem) return view.problem;
+  if (!view.syncedAtMs) return "Not synced yet. Contacts sync when the phone connects.";
+  const count = view.count === 1 ? "1 contact" : `${view.count} contacts`;
+  return `${count} from the phone, synced ${syncedWhen(view.syncedAtMs)}.`;
 }
 
 function appendLog(line) {
@@ -455,6 +630,7 @@ function switchTab(name) {
     panel.classList.toggle("active", panel.id === `tab-${name}`);
   });
   if (name === "log") $("tab-log").scrollTop = $("tab-log").scrollHeight;
+  if (name === "contacts" && contactRows.length) $("contact-search").focus();
 }
 
 function renderPhoneSelect() {
@@ -529,6 +705,10 @@ function renderAudioSettings() {
   $("microphone").replaceChildren(...deviceOptions(microphones, settings.microphone));
   $("speaker").replaceChildren(...deviceOptions(speakers, settings.speaker));
   $("mute-phone-mic").checked = settings.mutePhoneMic;
+  $("remote-calls").checked = settings.remoteCalls;
+  $("ringtone").checked = settings.ringtone;
+  $("ringtone-fields").classList.toggle("disabled", !settings.ringtone);
+  $("ringer-device").replaceChildren(...deviceOptions(speakers, settings.ringerDevice));
   $("adb-status").textContent = adbPath
     ? `Works with Android 13 or later, with USB debugging on. adb: ${adbPath}`
     : "adb isn't installed on this Mac. Install it with: brew install android-platform-tools";
@@ -544,6 +724,9 @@ function chosenAudioSettings() {
     microphone: $("microphone").value || null,
     speaker: $("speaker").value || null,
     mutePhoneMic: $("mute-phone-mic").checked,
+    ringtone: $("ringtone").checked,
+    ringerDevice: $("ringer-device").value || null,
+    remoteCalls: $("remote-calls").checked,
   };
 }
 
@@ -614,6 +797,9 @@ function wireEvents() {
   $("tool-hold").addEventListener("click", () => run("swap_calls"));
   const toggleMacAudio = () => run(audioRunning() ? "stop_call_audio" : "start_call_audio");
   $("tool-mac-audio").addEventListener("click", toggleMacAudio);
+  $("tool-mute").addEventListener("click", () => {
+    run("set_microphone_muted", { muted: !state.callAudio.micMuted });
+  });
   $("audio-line-toggle").addEventListener("click", toggleMacAudio);
   $("tool-keypad").addEventListener("click", () => {
     dtmfOpen = !dtmfOpen;
@@ -644,10 +830,27 @@ function wireEvents() {
   $("test-audio").addEventListener("click", () => run("test_mac_audio"));
   $("copy-log").addEventListener("click", copyLog);
 
+  $("contact-search").addEventListener("input", (event) => {
+    contactQuery = event.target.value;
+    renderContacts();
+  });
+  $("contacts-sync").addEventListener("click", () => run("sync_contacts"));
+  $("new-contact").addEventListener("click", () => openAddContact());
+  $("add-contact-form").addEventListener("submit", submitAddContact);
+  $("add-contact-close").addEventListener("click", () => $("add-contact").close());
+  $("sync-contacts").addEventListener("click", () => run("sync_contacts"));
+  $("use-contacts").addEventListener("change", (event) => {
+    run("set_contacts_enabled", { enabled: event.target.checked });
+  });
+
   $("settings-button").addEventListener("click", openSettings);
-  for (const id of ["call-audio", "connection-mode", "custom-address", "microphone", "speaker", "mute-phone-mic"]) {
+  const audioFields = [
+    "call-audio", "connection-mode", "custom-address", "microphone", "speaker", "mute-phone-mic", "remote-calls",
+  ];
+  for (const id of [...audioFields, "ringtone", "ringer-device"]) {
     $(id).addEventListener("change", saveAudioSettings);
   }
+  $("preview-ringtone").addEventListener("click", () => run("preview_ringtone"));
   $("set-up-wireless").addEventListener("click", (event) => runAudioAction("set_up_wireless", event.currentTarget));
   $("check-phone").addEventListener("click", (event) => runAudioAction("check_phone", event.currentTarget));
   $("restart-adb").addEventListener("click", (event) => runAudioAction("restart_adb", event.currentTarget));
@@ -669,7 +872,7 @@ function wireEvents() {
 }
 
 function onKeyDown(event) {
-  if (event.metaKey || event.ctrlKey || event.altKey || $("settings").open) return;
+  if (event.metaKey || event.ctrlKey || event.altKey || document.querySelector("dialog[open]")) return;
   const call = state?.call;
   if (call) {
     if (call.phase === "active" && DTMF_KEY.test(event.key)) {
@@ -725,6 +928,7 @@ async function init() {
     else earlyLines.push(event.payload);
   });
   await listen("history-changed", loadHistory);
+  await listen("contacts-changed", loadContacts);
 
   const [snapshot, lines] = await Promise.all([run("get_state"), run("get_log")]);
   if (snapshot && !state) {
@@ -742,6 +946,7 @@ async function init() {
   logReady = true;
 
   await loadHistory();
+  await loadContacts();
   setInterval(tick, 1000);
   await run("window_ready");
   await loadAudioOptions();

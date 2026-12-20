@@ -3,11 +3,13 @@
 
 use callaudio::SoundDevice;
 use hfp::PhoneInfo;
+use phonebook::Contact;
 use serde::Serialize;
 
 use crate::audio::{self, AudioSettings};
 use crate::calls::CallRecord;
-use crate::main_thread::call;
+use crate::main_thread::{self, call};
+use crate::phone_contacts::{self, NewContact};
 use crate::state::{LogLine, Snapshot};
 
 /// What the call-audio settings need to show.
@@ -34,6 +36,21 @@ pub async fn get_history() -> Result<Vec<CallRecord>, String> {
 #[tauri::command]
 pub async fn clear_history() -> Result<(), String> {
     call(|service| service.clear_history()).await?
+}
+
+#[tauri::command]
+pub async fn get_contacts() -> Result<Vec<Contact>, String> {
+    call(|service| service.contacts()).await
+}
+
+#[tauri::command]
+pub async fn sync_contacts() -> Result<(), String> {
+    call(|service| service.sync_contacts()).await?
+}
+
+#[tauri::command]
+pub async fn set_contacts_enabled(enabled: bool) -> Result<(), String> {
+    call(move |service| service.set_contacts_enabled(enabled)).await?
 }
 
 #[tauri::command]
@@ -143,6 +160,17 @@ pub async fn stop_call_audio() -> Result<(), String> {
     call(|service| service.stop_call_audio()).await
 }
 
+#[tauri::command]
+pub async fn set_microphone_muted(muted: bool) -> Result<(), String> {
+    call(move |service| service.set_microphone_muted(muted)).await?
+}
+
+/// Plays about one round of the ringtone on the chosen speaker.
+#[tauri::command]
+pub async fn preview_ringtone() -> Result<(), String> {
+    call(|service| service.preview_ringtone()).await
+}
+
 /// With the phone on the cable: turns on adb over Wi-Fi until the phone restarts.
 #[tauri::command]
 pub async fn set_up_wireless() -> Result<String, String> {
@@ -158,6 +186,26 @@ pub async fn set_up_wireless() -> Result<String, String> {
                  Use its hotspot or Tailscale, or join Wi-Fi and set up again."
             .to_owned(),
     })
+}
+
+/// Opens New Contact on the phone with these details, over the call-audio
+/// connection; the copy here refreshes once the user saves it on the phone.
+#[tauri::command]
+pub async fn add_contact(contact: NewContact) -> Result<String, String> {
+    let contact = contact.validated()?;
+    let prefs = call(|service| service.connection_prefs()).await?;
+    blocking(move || {
+        let adb = audio::locate_adb()?;
+        let target = callaudio::find_phone(&adb, &prefs)?;
+        let before = phone_contacts::open_editor(&adb, &target.serial, &contact)?;
+        phone_contacts::watch_for_contact(adb, target.serial, contact.number, before, || {
+            main_thread::post(|service| service.contact_saved_on_phone());
+        });
+        Ok("New Contact is open on your phone, filled in. Unlock it if needed and tap Save; \
+            PhoneBridge picks the contact up once it's saved."
+            .to_owned())
+    })
+    .await
 }
 
 /// Finds the phone the chosen way and asks it whether call audio can work.

@@ -1,5 +1,5 @@
-//! Call history and settings, kept as JSON in the app's data folder
-//! (`~/Library/Application Support/dev.abin.phonebridge`).
+//! Call history, settings and the phone's contacts, kept as JSON in the
+//! app's data folder (`~/Library/Application Support/dev.abin.phonebridge`).
 
 use std::fs;
 use std::io;
@@ -10,6 +10,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::calls::CallRecord;
+use crate::contacts::SavedContacts;
+
+const CONTACTS_FILE: &str = "contacts.json";
 
 pub const MAX_HISTORY: usize = 500;
 
@@ -31,8 +34,18 @@ pub struct Settings {
     /// Mac input device id for call audio; `None` means the system default.
     pub microphone: Option<String>,
     pub speaker: Option<String>,
-    /// Mute the phone's own mic while the Mac's mic feeds the call.
+    /// Mute the phone's own mic while the Mac's audio goes into the call, so
+    /// the caller hears only the Mac.
     pub mute_phone_mic: bool,
+    /// Copy the phone's contacts over Bluetooth to show who's calling.
+    pub contacts: bool,
+    /// Ring on this Mac for incoming calls.
+    pub ringtone: bool,
+    /// Output device id for the ringtone; `None` means the system default.
+    pub ringer_device: Option<String>,
+    /// While Bluetooth isn't connected, follow and place calls over call
+    /// audio's connection instead.
+    pub remote_calls: bool,
 }
 
 impl Default for Settings {
@@ -46,7 +59,11 @@ impl Default for Settings {
             custom_address: None,
             microphone: None,
             speaker: None,
-            mute_phone_mic: false,
+            mute_phone_mic: true,
+            contacts: true,
+            ringtone: true,
+            ringer_device: None,
+            remote_calls: true,
         }
     }
 }
@@ -75,6 +92,22 @@ impl Store {
 
     pub fn save_history(&self, history: &[CallRecord]) -> io::Result<()> {
         self.save("history.json", &history[..history.len().min(MAX_HISTORY)])
+    }
+
+    pub fn load_contacts(&self) -> io::Result<SavedContacts> {
+        self.load(CONTACTS_FILE)
+    }
+
+    pub fn save_contacts(&self, contacts: &SavedContacts) -> io::Result<()> {
+        self.save(CONTACTS_FILE, contacts)
+    }
+
+    /// Deletes the saved contacts; having none saved is fine.
+    pub fn remove_contacts(&self) -> io::Result<()> {
+        match fs::remove_file(self.dir.join(CONTACTS_FILE)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
     }
 
     /// A missing file means "nothing saved yet"; a corrupt one is an error so
@@ -175,7 +208,34 @@ mod tests {
         assert_eq!(settings.phone_address.as_deref(), Some("00-11-22-33-44-55"));
         assert!(!settings.auto_connect);
         assert!(settings.call_audio);
+        assert!(settings.contacts);
+        assert!(settings.ringtone);
+        assert_eq!(settings.ringer_device, None);
+        assert!(settings.remote_calls);
         assert_eq!(settings.connection_mode, ConnectionMode::Automatic);
+        fs::remove_dir_all(&store.dir).unwrap();
+    }
+
+    #[test]
+    fn contacts_round_trip_and_removal() {
+        let store = scratch_store("contacts");
+        assert_eq!(store.load_contacts().unwrap(), SavedContacts::default());
+        let saved = SavedContacts {
+            phone_address: Some("00-11-22-33-44-55".into()),
+            synced_at_ms: Some(1_700_000_000_000),
+            contacts: vec![phonebook::Contact {
+                name: "Asha Kumar".into(),
+                numbers: vec![phonebook::ContactNumber {
+                    number: "+91 98123 45678".into(),
+                    label: Some("Mobile".into()),
+                }],
+            }],
+        };
+        store.save_contacts(&saved).unwrap();
+        assert_eq!(store.load_contacts().unwrap(), saved);
+        store.remove_contacts().unwrap();
+        store.remove_contacts().unwrap();
+        assert_eq!(store.load_contacts().unwrap(), SavedContacts::default());
         fs::remove_dir_all(&store.dir).unwrap();
     }
 

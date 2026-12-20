@@ -81,6 +81,25 @@ pub(crate) fn open_speaker(
     playout: Arc<Mutex<PlayoutBuffer>>,
     on_error: impl FnMut(String) + Send + 'static,
 ) -> Result<OpenStream, String> {
+    let fill = move |_rate| {
+        move |mono: &mut [f32]| match playout.try_lock() {
+            // Never wait on the network thread from the audio thread.
+            Ok(mut buffer) => buffer.fill(mono),
+            Err(_) => mono.fill(0.0),
+        }
+    };
+    open_output(id, fill, on_error)
+}
+
+/// Plays the mono audio `fill` writes; `make_fill` learns the device's rate first.
+pub(crate) fn open_output<F>(
+    id: Option<&str>,
+    make_fill: impl FnOnce(u32) -> F,
+    on_error: impl FnMut(String) + Send + 'static,
+) -> Result<OpenStream, String>
+where
+    F: FnMut(&mut [f32]) + Send + 'static,
+{
     let host = cpal::default_host();
     let device = pick(&host, id, Direction::Output)?;
     let supported = device
@@ -88,10 +107,11 @@ pub(crate) fn open_speaker(
         .map_err(|error| explain(&error, "speaker"))?;
     let config = supported.config();
     let rate = config.sample_rate;
+    let fill = make_fill(rate);
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => output_stream::<f32>(&device, config, playout, on_error),
-        SampleFormat::I16 => output_stream::<i16>(&device, config, playout, on_error),
-        SampleFormat::I32 => output_stream::<i32>(&device, config, playout, on_error),
+        SampleFormat::F32 => output_stream::<f32, F>(&device, config, fill, on_error),
+        SampleFormat::I16 => output_stream::<i16, F>(&device, config, fill, on_error),
+        SampleFormat::I32 => output_stream::<i32, F>(&device, config, fill, on_error),
         other => Err(format!("The speaker uses a sample format PhoneBridge can't write ({other}).")),
     }?;
     stream.play().map_err(|error| explain(&error, "speaker"))?;
@@ -126,14 +146,15 @@ where
         .map_err(|error| explain(&error, "microphone"))
 }
 
-fn output_stream<T>(
+fn output_stream<T, F>(
     device: &cpal::Device,
     config: StreamConfig,
-    playout: Arc<Mutex<PlayoutBuffer>>,
+    mut fill: F,
     mut on_error: impl FnMut(String) + Send + 'static,
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample + FromSample<f32>,
+    F: FnMut(&mut [f32]) + Send + 'static,
 {
     let channels = usize::from(config.channels.max(1));
     let mut mono = Vec::new();
@@ -142,11 +163,7 @@ where
             config,
             move |data: &mut [T], _| {
                 mono.resize(data.len() / channels, 0.0);
-                // Never wait on the network thread from the audio thread.
-                match playout.try_lock() {
-                    Ok(mut buffer) => buffer.fill(&mut mono),
-                    Err(_) => mono.fill(0.0),
-                }
+                fill(&mut mono);
                 for (frame, sample) in data.chunks_mut(channels).zip(&mono) {
                     frame.fill(T::from_sample(*sample));
                 }

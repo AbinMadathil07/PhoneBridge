@@ -4,6 +4,7 @@
 //! caller and sends the microphone into the call, and closes them again when
 //! the call ends. The session thread owns the audio streams.
 
+use std::io::Write;
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
@@ -16,6 +17,7 @@ use serde::Serialize;
 use crate::adb::Adb;
 use crate::helper::HelperProcess;
 use crate::network::{self, ConnectionPrefs, Via};
+use crate::phone::{parse_call_report, CallReport, PhoneCommand};
 use crate::playout::PlayoutBuffer;
 use crate::protocol::{self, Frame};
 use crate::resample::Resampler;
@@ -48,6 +50,10 @@ pub enum SessionEvent {
     Live { via: Via },
     /// Audio flows, but something is missing or degraded.
     Warning { message: String },
+    /// Worth a line in the log, but nothing for the user to do.
+    Notice { message: String },
+    /// The phone's calls, from its helper; they matter when Bluetooth isn't connected.
+    Calls(CallReport),
     Stopped { error: Option<String> },
 }
 
@@ -61,28 +67,50 @@ enum Input {
 
 pub struct Session {
     stop: Arc<AtomicBool>,
+    muted: Arc<AtomicBool>,
+    commands: mpsc::Sender<PhoneCommand>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Session {
     pub fn start(config: SessionConfig, on_event: impl Fn(SessionEvent) + Send + Sync + 'static) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let muted = Arc::new(AtomicBool::new(false));
+        let (commands, pending) = mpsc::channel();
         let events: Events = Arc::new(on_event);
         let spawned = {
             let stop = Arc::clone(&stop);
+            let muted = Arc::clone(&muted);
             let events = Arc::clone(&events);
             thread::Builder::new().name("call-audio".into()).spawn(move || {
-                let error = run(&config, &stop, &events).err();
+                let error = run(&config, &stop, &muted, &pending, &events).err();
                 events(SessionEvent::Stopped { error });
             })
         };
         match spawned {
-            Ok(thread) => Self { stop, thread: Some(thread) },
+            Ok(thread) => Self { stop, muted, commands, thread: Some(thread) },
             Err(error) => {
                 events(SessionEvent::Stopped { error: Some(format!("Couldn't start call audio: {error}")) });
-                Self { stop, thread: None }
+                Self { stop, muted, commands, thread: None }
             }
         }
+    }
+
+    /// Hands the phone a call command; it goes out within a moment.
+    pub fn send(&self, command: PhoneCommand) -> Result<(), String> {
+        self.commands
+            .send(command)
+            .map_err(|_| "The connection to the phone has closed.".to_owned())
+    }
+
+    /// The Mute button: the call gets silence from this Mac instead of the
+    /// microphone. The phone's own audio is left alone. Each call starts unmuted.
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::SeqCst);
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::SeqCst)
     }
 
     /// Stops and waits; the phone helper can take a second or two to exit.
@@ -113,7 +141,13 @@ struct Playback {
     rate: Arc<AtomicU32>,
 }
 
-fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events) -> Result<(), String> {
+fn run(
+    config: &SessionConfig,
+    stop: &Arc<AtomicBool>,
+    muted: &AtomicBool,
+    commands: &mpsc::Receiver<PhoneCommand>,
+    events: &Events,
+) -> Result<(), String> {
     events(SessionEvent::Connecting { step: "Finding the phone…".to_owned() });
     let target = network::find_phone(&config.adb, &config.prefs)?;
     if stop.load(Ordering::SeqCst) {
@@ -140,15 +174,19 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events) -> Resul
         if stop.load(Ordering::SeqCst) {
             break Ok(());
         }
+        if let Err(error) = send_commands(&mut link, commands, events) {
+            break Err(error);
+        }
         match received.recv_timeout(POLL) {
             Ok(Input::Microphone(chunk)) => {
                 if let Some(audio) = &mut live {
-                    if let Err(error) = audio.send(&mut link, &chunk) {
+                    if let Err(error) = audio.uplink.send(&mut link, &chunk, muted.load(Ordering::SeqCst)) {
                         break Err(error);
                     }
                 }
             }
             Ok(Input::CallLive(true)) if live.is_none() => {
+                muted.store(false, Ordering::SeqCst);
                 match LiveAudio::open(config, &playback, via.buffer_ms(), inputs.clone(), events) {
                     Ok(audio) => {
                         live = Some(audio);
@@ -159,6 +197,7 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events) -> Resul
             }
             Ok(Input::CallLive(false)) => {
                 if live.take().is_some() {
+                    muted.store(false, Ordering::SeqCst);
                     events(SessionEvent::Ready { via });
                 }
             }
@@ -185,6 +224,23 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events) -> Resul
     outcome
 }
 
+/// Writes the call commands waiting for the phone; one it couldn't take is
+/// reported rather than sent.
+fn send_commands(
+    link: &mut impl Write,
+    commands: &mpsc::Receiver<PhoneCommand>,
+    events: &Events,
+) -> Result<(), String> {
+    while let Ok(command) = commands.try_recv() {
+        match command.text() {
+            Some(text) => protocol::write_frame(link, protocol::COMMAND, text.as_bytes())
+                .map_err(|error| format!("The audio link broke: {error}"))?,
+            None => events(SessionEvent::Warning { message: "That number can't be dialled.".to_owned() }),
+        }
+    }
+    Ok(())
+}
+
 fn connect(port: u16) -> Result<TcpStream, String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut link = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
@@ -208,10 +264,45 @@ fn connect(port: u16) -> Result<TcpStream, String> {
 struct LiveAudio {
     _speaker: OpenStream,
     _microphone: OpenStream,
-    to_link: Resampler,
-    pending: Vec<f32>,
+    uplink: Uplink,
     buffer: Arc<Mutex<PlayoutBuffer>>,
     rate: Arc<AtomicU32>,
+}
+
+/// Turns the microphone into the 20 ms frames the phone plays into the call.
+struct Uplink {
+    to_link: Resampler,
+    pending: Vec<f32>,
+    silence: Vec<f32>,
+}
+
+impl Uplink {
+    fn new(microphone_rate: u32) -> Self {
+        Self {
+            to_link: Resampler::new(microphone_rate, protocol::SAMPLE_RATE),
+            pending: Vec::new(),
+            silence: Vec::new(),
+        }
+    }
+
+    /// Muted, the phone still gets frames, of silence, so its playback keeps
+    /// its timing and the microphone comes back the moment it is unmuted.
+    fn send(&mut self, link: &mut impl Write, chunk: &[f32], muted: bool) -> Result<(), String> {
+        if muted {
+            self.silence.clear();
+            self.silence.resize(chunk.len(), 0.0);
+            self.to_link.process(&self.silence, &mut self.pending);
+        } else {
+            self.to_link.process(chunk, &mut self.pending);
+        }
+        while self.pending.len() >= protocol::FRAME_SAMPLES {
+            let pcm = protocol::f32_to_pcm16(&self.pending[..protocol::FRAME_SAMPLES]);
+            self.pending.drain(..protocol::FRAME_SAMPLES);
+            protocol::write_frame(link, protocol::UPLINK, &pcm)
+                .map_err(|error| format!("The audio link broke: {error}"))?;
+        }
+        Ok(())
+    }
 }
 
 impl LiveAudio {
@@ -245,24 +336,12 @@ impl LiveAudio {
         }
         playback.rate.store(speaker.rate, Ordering::SeqCst);
         Ok(Self {
-            to_link: Resampler::new(microphone.rate, protocol::SAMPLE_RATE),
+            uplink: Uplink::new(microphone.rate),
             _speaker: speaker,
             _microphone: microphone,
-            pending: Vec::new(),
             buffer: Arc::clone(&playback.buffer),
             rate: Arc::clone(&playback.rate),
         })
-    }
-
-    fn send(&mut self, link: &mut TcpStream, chunk: &[f32]) -> Result<(), String> {
-        self.to_link.process(chunk, &mut self.pending);
-        while self.pending.len() >= protocol::FRAME_SAMPLES {
-            let pcm = protocol::f32_to_pcm16(&self.pending[..protocol::FRAME_SAMPLES]);
-            self.pending.drain(..protocol::FRAME_SAMPLES);
-            protocol::write_frame(link, protocol::UPLINK, &pcm)
-                .map_err(|error| format!("The audio link broke: {error}"))?;
-        }
-        Ok(())
     }
 }
 
@@ -330,8 +409,15 @@ fn read_phone(
                     return Ok(());
                 }
             }
+            Ok(Some(Frame::Phone(text))) => match parse_call_report(&text) {
+                Some(report) => events(SessionEvent::Calls(report)),
+                None => log::debug!("logName=unreadableCallReport"),
+            },
             Ok(Some(Frame::Error(message))) => events(SessionEvent::Warning { message: explain_phone_error(&message) }),
-            Ok(Some(Frame::Status(status))) => log::debug!("logName=helperStatus, status={status:?}"),
+            Ok(Some(Frame::Status(status))) => match explain_phone_status(&status) {
+                Some(message) => events(SessionEvent::Notice { message }),
+                None => log::debug!("logName=helperStatus"),
+            },
             Ok(Some(_)) => {}
             Ok(None) => return ended("The phone ended the audio link.".to_owned()),
             Err(error) => return ended(format!("The audio link broke: {error}")),
@@ -345,9 +431,30 @@ fn explain_phone_error(message: &str) -> String {
     } else if let Some(detail) = message.strip_prefix("downlink:") {
         format!("The caller's voice can't be captured on this phone ({}).", detail.trim())
     } else if let Some(detail) = message.strip_prefix("mute:") {
-        format!("The phone's own microphone couldn't be muted ({}).", detail.trim())
+        format!(
+            "The phone's own microphone couldn't be muted, so the caller may hear it too ({}).",
+            detail.trim()
+        )
     } else {
         format!("The phone helper reported: {message}")
+    }
+}
+
+/// Progress from the helper worth showing in the log; other notes stay out.
+fn explain_phone_status(status: &str) -> Option<String> {
+    let uplink = status.strip_prefix("uplink:")?.trim();
+    if let Some(code) = uplink.strip_prefix("dropped") {
+        Some(format!(
+            "The phone dropped the audio going into the call (error {}); PhoneBridge is reopening it.",
+            code.trim()
+        ))
+    } else {
+        uplink.strip_prefix("reopen failed").map(|reason| {
+            format!(
+                "PhoneBridge couldn't reopen the audio going into the call yet ({}); it keeps trying.",
+                reason.trim()
+            )
+        })
     }
 }
 
@@ -361,6 +468,150 @@ mod tests {
         assert!(explain_phone_error("downlink: denied").contains("caller's voice"));
         assert!(explain_phone_error("mute: denied").contains("couldn't be muted"));
         assert!(explain_phone_error("other").contains("other"));
+    }
+
+    /// 20 ms of a 440 Hz tone at the link's rate.
+    fn tone_chunk(index: usize) -> Vec<f32> {
+        (0..protocol::FRAME_SAMPLES)
+            .map(|i| {
+                let t = (index * protocol::FRAME_SAMPLES + i) as f32 / protocol::SAMPLE_RATE as f32;
+                (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.5
+            })
+            .collect()
+    }
+
+    /// Splits what the uplink wrote into frames, checking each one's header.
+    fn uplink_frames(written: &[u8]) -> Vec<Vec<i16>> {
+        let frame_bytes = 3 + protocol::FRAME_SAMPLES * 2;
+        assert_eq!(written.len() % frame_bytes, 0, "whole frames only");
+        written
+            .chunks(frame_bytes)
+            .map(|frame| {
+                assert_eq!(frame[0], protocol::UPLINK);
+                assert_eq!(usize::from(u16::from_le_bytes([frame[1], frame[2]])), protocol::FRAME_SAMPLES * 2);
+                frame[3..].chunks(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect()
+            })
+            .collect()
+    }
+
+    fn loudest(frame: &[i16]) -> i32 {
+        frame.iter().map(|s| i32::from(*s).abs()).max().unwrap_or(0)
+    }
+
+    /// Sends `chunks` 20 ms chunks of tone and returns the frames written.
+    fn send_tone(uplink: &mut Uplink, first: usize, chunks: usize, muted: bool) -> Vec<Vec<i16>> {
+        let mut written = Vec::new();
+        for index in first..first + chunks {
+            uplink.send(&mut written, &tone_chunk(index), muted).unwrap();
+        }
+        uplink_frames(&written)
+    }
+
+    #[test]
+    fn uplink_sends_the_microphone_in_whole_frames() {
+        let mut uplink = Uplink::new(protocol::SAMPLE_RATE);
+        let frames = send_tone(&mut uplink, 0, 10, false);
+        assert!(frames.len() >= 9, "about one frame per chunk, got {}", frames.len());
+        assert!(frames[2..].iter().all(|frame| loudest(frame) > 5_000), "the tone comes through");
+    }
+
+    #[test]
+    fn muting_sends_silence_and_unmuting_brings_the_microphone_back() {
+        let mut uplink = Uplink::new(protocol::SAMPLE_RATE);
+        let before = send_tone(&mut uplink, 0, 10, false);
+        assert!(before[2..].iter().all(|frame| loudest(frame) > 5_000));
+
+        let muted = send_tone(&mut uplink, 10, 10, true);
+        assert!(muted.len() >= 9, "frames keep flowing while muted");
+        assert!(muted[2..].iter().all(|frame| loudest(frame) == 0), "nothing but silence");
+
+        let after = send_tone(&mut uplink, 20, 10, false);
+        assert!(after.len() >= 9);
+        assert!(after[2..].iter().all(|frame| loudest(frame) > 5_000), "the microphone is back");
+    }
+
+    #[test]
+    fn mute_and_unmute_can_repeat_within_a_call() {
+        let mut uplink = Uplink::new(48_000);
+        let mut chunk_index = 0;
+        for round in 0..4 {
+            let mic: Vec<f32> = (0..960).map(|i| ((i + chunk_index * 960) as f32 * 0.0577).sin() * 0.5).collect();
+            let mut written = Vec::new();
+            for _ in 0..10 {
+                uplink.send(&mut written, &mic, round % 2 == 1).unwrap();
+                chunk_index += 1;
+            }
+            let frames = uplink_frames(&written);
+            assert!(frames.len() >= 9, "round {round}: frames keep flowing");
+            let last = loudest(frames.last().unwrap());
+            if round % 2 == 1 {
+                assert_eq!(last, 0, "round {round} is muted");
+            } else {
+                assert!(last > 5_000, "round {round} carries the microphone");
+            }
+        }
+    }
+
+    #[test]
+    fn explains_helper_status_notes() {
+        assert!(explain_phone_status("uplink: dropped -6").unwrap().contains("error -6"));
+        assert!(explain_phone_status("uplink: reopen failed busy").unwrap().contains("keeps trying"));
+        assert_eq!(explain_phone_status("progress: fine"), None);
+    }
+
+    fn idle_session() -> (Session, mpsc::Receiver<PhoneCommand>) {
+        let (commands, pending) = mpsc::channel();
+        let session = Session {
+            stop: Arc::new(AtomicBool::new(true)),
+            muted: Arc::new(AtomicBool::new(false)),
+            commands,
+            thread: None,
+        };
+        (session, pending)
+    }
+
+    fn collecting_events() -> (Events, Arc<Mutex<Vec<SessionEvent>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        (Arc::new(move |event| sink.lock().unwrap().push(event)), seen)
+    }
+
+    #[test]
+    fn mute_flag_is_shared_with_the_session_thread() {
+        let (session, _pending) = idle_session();
+        let seen_by_thread = Arc::clone(&session.muted);
+        session.set_muted(true);
+        assert!(session.is_muted());
+        assert!(seen_by_thread.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn call_commands_reach_the_phone_as_frames() {
+        let (session, pending) = idle_session();
+        session.send(PhoneCommand::Dial("+919812345678".into())).unwrap();
+        session.send(PhoneCommand::Dial("12; end".into())).unwrap();
+        session.send(PhoneCommand::Answer).unwrap();
+        let (events, seen) = collecting_events();
+        let mut written = Vec::new();
+        send_commands(&mut written, &pending, &events).unwrap();
+
+        let mut frames = Vec::new();
+        let mut reader = written.as_slice();
+        while let Some(frame) = protocol::read_frame(&mut reader).unwrap() {
+            frames.push(frame);
+        }
+        assert_eq!(frames, vec![Frame::Other(protocol::COMMAND), Frame::Other(protocol::COMMAND)]);
+        let text = String::from_utf8_lossy(&written);
+        assert!(text.contains("dial +919812345678") && text.contains("answer"));
+        assert!(!text.contains("12; end"), "an undialable number never reaches the phone");
+        assert!(matches!(seen.lock().unwrap().as_slice(), [SessionEvent::Warning { .. }]));
+    }
+
+    #[test]
+    fn commands_fail_once_the_session_has_ended() {
+        let (session, pending) = idle_session();
+        drop(pending);
+        assert!(session.send(PhoneCommand::End).unwrap_err().contains("closed"));
     }
 
     #[test]
@@ -397,8 +648,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let phone = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
+            protocol::write_frame(&mut socket, protocol::PHONE, b"setup=incoming active=0 held=0 number=+919812345678")
+                .unwrap();
             protocol::write_frame(&mut socket, protocol::CALL, b"1").unwrap();
             protocol::write_frame(&mut socket, protocol::DOWNLINK, &[0u8; 640]).unwrap();
+            protocol::write_frame(&mut socket, protocol::PHONE, b"not a report").unwrap();
             protocol::write_frame(&mut socket, protocol::CALL, b"0").unwrap();
         });
         let link = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -407,7 +661,7 @@ mod tests {
             rate: Arc::new(AtomicU32::new(48_000)),
         };
         let (inputs, received) = mpsc::sync_channel(8);
-        let events: Events = Arc::new(|_| {});
+        let (events, seen_events) = collecting_events();
         let reader = spawn_reader(link, &playback, inputs, events, Arc::new(AtomicBool::new(false))).unwrap();
         phone.join().unwrap();
         let mut seen = Vec::new();
@@ -423,6 +677,17 @@ mod tests {
         }
         reader.join().unwrap();
         assert_eq!(seen, ["call true", "call false", "gone true"]);
+        let reports: Vec<CallReport> = seen_events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::Calls(report) => Some(report.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reports.len(), 1, "the unreadable report is dropped");
+        assert_eq!(reports[0].number.as_deref(), Some("+919812345678"));
         // 20 ms at 16 kHz becomes about 20 ms at 48 kHz once the filter has filled.
         assert!(playback.buffer.lock().unwrap().len() > 0);
     }
