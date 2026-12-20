@@ -11,9 +11,10 @@
   <header class="nav shell">
     <a class="brand" href="#top">PhoneBridge</a>
     <nav aria-label="Primary navigation">
-      <a href="#how-it-works">How it works</a>
+      <a href="#features">Features</a>
       <a href="#setup">Setup</a>
       <a href="#support">Support</a>
+      <a class="nav-link" href="https://github.com/AbinMadathil07/PhoneBridge/stargazers">Star on GitHub</a>
       <a class="nav-download" href="https://github.com/AbinMadathil07/PhoneBridge/releases/latest">Download</a>
     </nav>
   </header>
@@ -21,12 +22,12 @@
   <main id="top">
     <section class="hero shell">
       <div class="hero-copy">
-        <p class="eyebrow">A small bridge between your Android phone and Mac</p>
         <h1>Your phone calls, right on your Mac.</h1>
         <p class="lede">Dial, answer, and talk through your Android phone from a focused macOS app. Calls still use your phone's SIM and carrier.</p>
         <div class="actions">
           <a class="button primary" href="https://github.com/AbinMadathil07/PhoneBridge/releases/latest">Download the latest beta</a>
-          <a class="button secondary" href="https://github.com/AbinMadathil07/PhoneBridge">View source on GitHub</a>
+          <a class="button secondary" href="https://github.com/AbinMadathil07/PhoneBridge/stargazers">Star on GitHub</a>
+          <a class="button ghost" href="https://github.com/AbinMadathil07/PhoneBridge">View source</a>
         </div>
         <p class="fine">macOS 13+ · Android phone · Bluetooth · Android 13+ for Mac call audio</p>
       </div>
@@ -36,21 +37,21 @@
       </div>
     </section>
 
-    <section class="band" id="how-it-works">
+    <section class="band" id="features">
       <div class="shell">
-        <p class="eyebrow">What it does</p>
-        <h2>Bluetooth for control. ADB for audio.</h2>
-        <div class="grid three">
-          <article><span>01</span><h3>Control calls</h3><p>Dial, answer, decline, hang up, use keypad tones, hold calls, and see caller information from the Mac.</p></article>
-          <article><span>02</span><h3>Talk on the Mac</h3><p>Carry call audio over USB, Wi-Fi, a phone hotspot, or Tailscale. PhoneBridge reconnects when a route drops.</p></article>
-          <article><span>03</span><h3>Keep your data local</h3><p>No account and no PhoneBridge server. Your call history and contacts stay on your Mac and phone.</p></article>
+        <h2>Core features in one clean view.</h2>
+        <div class="bento-grid">
+          <article class="tile tile-wide"><span>Call control</span><h3>Answer, dial, hold, and hang up from your Mac</h3><p>PhoneBridge gives you full hands-free controls and caller information while calls still use your phone's SIM and carrier.</p></article>
+          <article class="tile"><span>Mac audio</span><h3>Talk with your Mac mic and speakers</h3><p>Call audio runs over USB, Wi-Fi, hotspot, or Tailscale, with automatic reconnection when a route drops.</p></article>
+          <article class="tile"><span>Privacy</span><h3>Your data stays local</h3><p>No PhoneBridge cloud account or server. Call history and copied contacts remain on your own Mac and phone.</p></article>
+          <article class="tile"><span>Compatibility</span><h3>Works with or without Bluetooth</h3><p>When Bluetooth is off, PhoneBridge can still follow and control calls over the call-audio connection.</p></article>
+          <article class="tile tile-tall"><span>Built for testing and beta feedback</span><h3>Download quickly and report device compatibility</h3><p>Share your phone model, Android version, and connection route so we can improve support across more devices.</p></article>
         </div>
       </div>
     </section>
 
     <section class="shell split" id="setup">
       <div>
-        <p class="eyebrow">Getting started</p>
         <h2>Setup takes a few minutes.</h2>
         <p>Pair the phone with your Mac over Bluetooth. For Mac call audio, enable USB debugging and install Android platform tools, then let PhoneBridge check the phone.</p>
       </div>
@@ -64,7 +65,6 @@
     <section class="band" id="support">
       <div class="shell split support">
         <div>
-          <p class="eyebrow">Support</p>
           <h2>Help us make phone compatibility better.</h2>
           <p>Phone audio support depends on the Android device. Tell us your phone model, Android version, and connection method when you report a problem.</p>
         </div>
