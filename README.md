@@ -262,9 +262,30 @@ cargo run -p phonebook --example pull
   builds the bundles, creates SHA-256 checksums, and attaches them to a GitHub
   Release when you push a `vX.Y.Z` tag.
 - Public downloads should be Developer ID signed and notarized. The workflow
-  reads `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, and
-  `APPLE_TEAM_ID` from repository secrets when they are configured. Do not
-  publish an unsigned build as a normal release.
+  requires these repository secrets, and fails before building if any are
+  missing:
+  - `APPLE_CERTIFICATE_P12_BASE64`: base64 of the exported Developer ID
+    Application `.p12` certificate.
+  - `APPLE_CERTIFICATE_PASSWORD`: password used when exporting that `.p12`.
+  - `APPLE_SIGNING_IDENTITY`: full signing identity, for example
+    `Developer ID Application: Your Name (TEAMID)`.
+  - `APPLE_ID`: Apple Account email used for notarization.
+  - `APPLE_PASSWORD`: app-specific password for that Apple Account.
+  - `APPLE_TEAM_ID`: Apple Developer Team ID.
+- The release workflow imports the certificate on the GitHub macOS runner,
+  signs the app and DMG, notarizes them, and staples the notarization ticket.
+  Do not publish an unsigned build as a normal release.
+- Clean-Mac validation for each beta/public release:
+  - Download the release `.dmg` on a Mac that has never run PhoneBridge.
+  - Run `spctl -a -t open --context context:primary-signature -v PhoneBridge.dmg`
+    and confirm it is accepted for Developer ID.
+  - Mount the DMG, then run
+    `spctl -a -t exec -v /Volumes/PhoneBridge/PhoneBridge.app` and
+    `codesign --verify --deep --strict --verbose=2 /Volumes/PhoneBridge/PhoneBridge.app`.
+  - Run `xcrun stapler validate /Volumes/PhoneBridge/PhoneBridge.app` and
+    `xcrun stapler validate PhoneBridge.dmg`.
+  - Copy the app into `/Applications`, launch it once, and confirm Gatekeeper
+    does not show an unidentified-developer warning.
 - If you distribute a fork, change `identifier` in `app/tauri.conf.json`.
 - adb isn't bundled. PhoneBridge looks for it in Homebrew, the Android SDK and
   your `PATH`, or wherever `PHONEBRIDGE_ADB` points.
