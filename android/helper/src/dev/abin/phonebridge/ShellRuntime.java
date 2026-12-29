@@ -35,11 +35,7 @@ final class ShellRuntime {
             Looper.prepareMainLooper();
         }
         Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
-        Constructor<?> constructor = activityThreadClass.getDeclaredConstructor();
-        constructor.setAccessible(true);
-        Object activityThread = constructor.newInstance();
-        setField(activityThreadClass, null, "sCurrentActivityThread", activityThread);
-        setField(activityThreadClass, activityThread, "mSystemThread", true);
+        Object activityThread = activityThreadClass.getDeclaredMethod("systemMain").invoke(null);
         bindShellPackage(activityThreadClass, activityThread);
         initializeMainlineModules(activityThreadClass);
 
