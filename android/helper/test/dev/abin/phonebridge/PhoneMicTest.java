@@ -12,7 +12,8 @@ public final class PhoneMicTest {
         givesTheMicBackWhenTheMacGoesQuiet();
         mutesAgainWhenTheMacReturns();
         asksForQualcommsUplinkDeviceMute();
-        System.out.println("PhoneMicTest: 6 passed");
+        asksForSamsungsOwnMute();
+        System.out.println("PhoneMicTest: 7 passed");
     }
 
     private static void leavesTheMicAloneUntilTheMacIsHeard() {
@@ -61,8 +62,13 @@ public final class PhoneMicTest {
     }
 
     private static void asksForQualcommsUplinkDeviceMute() {
-        check(PhoneMic.parameters(true).equals("device_mute=true;direction=tx"), "mute");
-        check(PhoneMic.parameters(false).equals("device_mute=false;direction=tx"), "unmute");
+        check(PhoneMic.parameters(true, "Google").equals("device_mute=true;direction=tx"), "mute");
+        check(PhoneMic.parameters(false, "Google").equals("device_mute=false;direction=tx"), "unmute");
+    }
+
+    private static void asksForSamsungsOwnMute() {
+        check(PhoneMic.parameters(true, "samsung").equals("l_voice_tx_control_mode=1"), "mute");
+        check(PhoneMic.parameters(false, "samsung").equals("l_voice_tx_control_mode=0"), "unmute");
     }
 
     private static void check(boolean condition, String what) {

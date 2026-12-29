@@ -19,7 +19,7 @@ done
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-"$JAVA_HOME/bin/javac" --release 11 -d "$OUT" "$SOURCES/UplinkRecovery.java" "$SOURCES/CallIndicators.java" \
+"$JAVA_HOME/bin/javac" --release 11 -d "$OUT" "$SOURCES/UplinkRecovery.java" "$SOURCES/UplinkRoute.java" "$SOURCES/CallIndicators.java" \
   "$SOURCES/PhoneMic.java" "$TESTS"/*Test.java
 for test in "$TESTS"/*Test.java; do
   "$JAVA_HOME/bin/java" -cp "$OUT" "dev.abin.phonebridge.$(basename "$test" .java)"

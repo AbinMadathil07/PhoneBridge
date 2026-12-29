@@ -7,8 +7,8 @@ package dev.abin.phonebridge;
  * Android's microphone mute can't do this: Telecom follows it and mutes the
  * call itself at the modem, the Mac's audio included. Qualcomm's audio HAL
  * takes a "device mute" for the call's uplink instead, which mutes only the
- * microphone. Phones without it ignore the request, and their microphone
- * stays on.
+ * microphone. Samsung's ignores that and has a control of its own. Phones with
+ * neither ignore the request, and their microphone stays on.
  *
  * The mute lasts only while the Mac's audio keeps arriving. If the Mac goes
  * quiet (asleep, out of reach), the call gets the phone's microphone back.
@@ -51,15 +51,19 @@ final class PhoneMic {
         return muted;
     }
 
-    /** Qualcomm's audio HAL parameters for muting or unmuting the call's microphone. */
-    static String parameters(boolean muted) {
+    /** The audio HAL parameters for muting or unmuting the call's microphone. */
+    static String parameters(boolean muted, String manufacturer) {
+        if (manufacturer.equalsIgnoreCase("samsung")) {
+            return "l_voice_tx_control_mode=" + (muted ? 1 : 0);
+        }
         return "device_mute=" + muted + ";direction=tx";
     }
 
     static void apply(boolean muted) throws Exception {
+        String manufacturer = (String) Class.forName("android.os.Build").getField("MANUFACTURER").get(null);
         Object status = Class.forName("android.media.AudioSystem")
                 .getMethod("setParameters", String.class)
-                .invoke(null, parameters(muted));
+                .invoke(null, parameters(muted, manufacturer));
         if (!Integer.valueOf(0).equals(status)) {
             throw new IllegalStateException("the phone refused (" + status + ")");
         }

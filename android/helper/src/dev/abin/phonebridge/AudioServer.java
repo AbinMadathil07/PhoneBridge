@@ -205,6 +205,8 @@ final class AudioServer {
         /** Set when the "mute the phone's own microphone" setting is on. */
         private final PhoneMic phoneMic;
         private final UplinkRecovery recovery = new UplinkRecovery();
+        private final UplinkRoute route = new UplinkRoute();
+        private boolean routeProblemReported;
         private boolean micProblemReported;
         private AudioTrack track;
         private long frames;
@@ -216,6 +218,10 @@ final class AudioServer {
             this.prefillFrames = Math.max(1, prebufferMs / Protocol.FRAME_MS);
             this.bufferBytes = Math.max(Protocol.FRAME_BYTES * 6, prefillFrames * Protocol.FRAME_BYTES * 2);
             this.phoneMic = muteMic ? new PhoneMic() : null;
+            if (phoneMic != null) {
+                // A helper that was killed can't have given the microphone back.
+                setPhoneMicMuted(false);
+            }
             try {
                 track = CallAudio.openUplink(bufferBytes);
             } catch (Exception error) {
@@ -231,7 +237,7 @@ final class AudioServer {
         }
 
         /** Mutes the phone's own microphone while the Mac's audio goes into the call. */
-        void followMac(long now) {
+        synchronized void followMac(long now) {
             if (phoneMic == null) {
                 return;
             }
@@ -258,24 +264,59 @@ final class AudioServer {
             if (closed || (track == null && !reopen())) {
                 return;
             }
+            long now = SystemClock.elapsedRealtime();
+            boolean connected = isConnected(now);
+            if (track == null) {
+                return;
+            }
+            if (connected && phoneMic != null) {
+                // Before the write, so the caller never hears both microphones.
+                phoneMic.heardMac(now);
+                followMac(now);
+            }
+            // The route only comes up while the track plays, so play silence until it does.
+            byte[] audio = connected ? pcm : new byte[pcm.length];
             // 16-bit samples: a stray odd byte would shift every later sample.
-            int written = track.write(pcm, 0, pcm.length & ~1);
+            int written = track.write(audio, 0, audio.length & ~1);
             if (written < 0) {
-                track.release();
-                track = null;
+                releaseTrack();
                 recovery.dropped(SystemClock.elapsedRealtime());
                 if (recovery.firstReport()) {
                     sendQuietly(channel, Protocol.STATUS, "uplink: dropped " + written);
                 }
                 return;
             }
-            if (phoneMic != null) {
-                phoneMic.heardMac(SystemClock.elapsedRealtime());
-            }
             frames++;
             if (frames == prefillFrames) {
                 track.play();
+                route.started(SystemClock.elapsedRealtime());
             }
+        }
+
+        /** Whether the track reaches the call; gives the track up when it doesn't get there in time. */
+        private boolean isConnected(long now) {
+            if (route.checkDue(now)) {
+                UplinkRoute.State before = route.state();
+                UplinkRoute.State state = route.checked(CallAudio.isRoutedIntoCall(track), now);
+                if (state == UplinkRoute.State.FAILED) {
+                    releaseTrack();
+                    recovery.reopenFailed(now);
+                    if (!routeProblemReported) {
+                        routeProblemReported = true;
+                        sendQuietly(channel, Protocol.ERROR, "uplink: not connected to the call");
+                    }
+                } else if (state != before) {
+                    sendQuietly(channel, Protocol.STATUS,
+                            state == UplinkRoute.State.CONNECTED ? "uplink: connected" : "uplink: lost the call");
+                }
+            }
+            return route.state() == UplinkRoute.State.CONNECTED;
+        }
+
+        private void releaseTrack() {
+            track.release();
+            track = null;
+            route.stopped();
         }
 
         /** Opens the uplink again after the phone dropped it; false until it's time, or if that fails. */
@@ -301,8 +342,7 @@ final class AudioServer {
             closed = true;
             downlink.stop();
             if (track != null) {
-                track.release();
-                track = null;
+                releaseTrack();
             }
             if (phoneMic != null && phoneMic.isMuted()) {
                 setPhoneMicMuted(false);
