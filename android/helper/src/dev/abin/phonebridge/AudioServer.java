@@ -204,13 +204,15 @@ final class AudioServer {
         private final int bufferBytes;
         /** Set when the "mute the phone's own microphone" setting is on. */
         private final PhoneMic phoneMic;
+        /** Keeps the microphone watchdog independent of blocking uplink track writes. */
+        private final Object micLock = new Object();
         private final UplinkRecovery recovery = new UplinkRecovery();
         private final UplinkRoute route = new UplinkRoute();
         private boolean routeProblemReported;
         private boolean micProblemReported;
         private AudioTrack track;
         private long frames;
-        private boolean closed;
+        private volatile boolean closed;
 
         private LiveCall(Protocol.Channel channel, int prebufferMs, boolean muteMic) {
             this.channel = channel;
@@ -237,13 +239,15 @@ final class AudioServer {
         }
 
         /** Mutes the phone's own microphone while the Mac's audio goes into the call. */
-        synchronized void followMac(long now) {
-            if (phoneMic == null) {
-                return;
-            }
-            PhoneMic.Step step = phoneMic.next(now);
-            if (step != PhoneMic.Step.NONE) {
-                setPhoneMicMuted(step == PhoneMic.Step.MUTE);
+        void followMac(long now) {
+            synchronized (micLock) {
+                if (closed || phoneMic == null) {
+                    return;
+                }
+                PhoneMic.Step step = phoneMic.next(now);
+                if (step != PhoneMic.Step.NONE) {
+                    setPhoneMicMuted(step == PhoneMic.Step.MUTE);
+                }
             }
         }
 
@@ -271,8 +275,10 @@ final class AudioServer {
             }
             if (connected && phoneMic != null) {
                 // Before the write, so the caller never hears both microphones.
-                phoneMic.heardMac(now);
-                followMac(now);
+                synchronized (micLock) {
+                    phoneMic.heardMac(now);
+                    followMac(now);
+                }
             }
             // The route only comes up while the track plays, so play silence until it does.
             byte[] audio = connected ? pcm : new byte[pcm.length];
@@ -344,8 +350,10 @@ final class AudioServer {
             if (track != null) {
                 releaseTrack();
             }
-            if (phoneMic != null && phoneMic.isMuted()) {
-                setPhoneMicMuted(false);
+            synchronized (micLock) {
+                if (phoneMic != null && phoneMic.isMuted()) {
+                    setPhoneMicMuted(false);
+                }
             }
         }
     }
